@@ -47,6 +47,16 @@ pub struct Event {
     pub reviewed: bool,
 }
 
+/// One recorded video segment on a camera's timeline, with motion and object counts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Segment {
+    /// Unix seconds.
+    pub start: f64,
+    pub end: f64,
+    pub motion: u64,
+    pub objects: u64,
+}
+
 /// Which events to list.
 #[derive(Default, Deserialize)]
 pub struct Query {
@@ -271,13 +281,45 @@ impl Cameras {
     pub fn clip(&self, id: &str) -> Result<Stream, Fault> {
         let e = self.event(id)?;
         let end = e.end.unwrap_or_else(now);
+        self.range_clip(&e.camera, e.start, end)
+    }
+
+    /// Recorded segments for one camera over `[after, before]` (clamped to
+    /// seven days) for drawing a scrubbable activity timeline.
+    pub fn timeline(&self, id: &str, after: f64, before: f64) -> Result<Vec<Segment>, Fault> {
+        self.camera(id)?;
+        if !after.is_finite() || !before.is_finite() || before <= after {
+            return Err(Fault::Invalid("invalid timeline range".to_owned()));
+        }
+        const MAX_SPAN: f64 = 7.0 * 86400.0;
+        let after = after.max(before - MAX_SPAN);
+        let items: Vec<Value> = self.upstream(
+            self.agent
+                .get(format!("{}/api/{id}/recordings", self.frigate))
+                .query("after", (after.floor() as i64).to_string())
+                .query("before", (before.ceil() as i64).to_string())
+                .call()
+                .and_then(|mut r| r.body_mut().read_json())
+                .map_err(|e| format!("timeline {id}: {e}")),
+        )?;
+        Ok(items.iter().filter_map(segment).collect())
+    }
+
+    /// An arbitrary time slice of one camera's recordings as MP4, clamped to
+    /// ten minutes per request so timeline scrubbing stays bounded.
+    pub fn range_clip(&self, id: &str, start: f64, end: f64) -> Result<Stream, Fault> {
+        self.camera(id)?;
+        if !start.is_finite() || !end.is_finite() || end <= start {
+            return Err(Fault::Invalid("invalid clip range".to_owned()));
+        }
+        const MAX_CLIP: f64 = 600.0;
+        let end = end.min(start + MAX_CLIP);
         let r = self.upstream(
             self.streams
                 .get(format!(
-                    "{}/api/{}/start/{}/end/{}/clip.mp4",
+                    "{}/api/{id}/start/{}/end/{}/clip.mp4",
                     self.frigate,
-                    e.camera,
-                    e.start.floor() as i64,
+                    start.floor() as i64,
                     end.ceil() as i64
                 ))
                 .call()
@@ -286,14 +328,34 @@ impl Cameras {
         Ok(stream(r, "video/mp4"))
     }
 
-    /// The camera's sub-stream live as fragmented MP4, for as long as the
-    /// caller reads.
-    pub fn live(&self, id: &str) -> Result<Stream, Fault> {
+    /// Marks one review event as viewed in Frigate.
+    pub fn mark_reviewed(&self, id: &str) -> Result<(), Fault> {
+        if !is_event_id(id) {
+            return Err(Fault::Unknown(format!("no event {id:?}")));
+        }
+        self.upstream(
+            self.agent
+                .post(format!("{}/api/reviews/viewed", self.frigate))
+                .send_json(json!({ "ids": [id] }))
+                .map(|_| ())
+                .map_err(|e| format!("review {id}: {e}")),
+        )
+    }
+
+    /// The camera's live stream as fragmented MP4, for as long as the caller
+    /// reads. Sub-stream by default for light grids; `hd` selects the main
+    /// stream for focused viewing.
+    pub fn live(&self, id: &str, hd: bool) -> Result<Stream, Fault> {
         self.camera(id)?;
+        let src = if hd {
+            id.to_owned()
+        } else {
+            format!("{id}_sub")
+        };
         let r = self.upstream(
             self.streams
                 .get(format!("{}/api/stream.mp4", self.go2rtc))
-                .query("src", format!("{id}_sub"))
+                .query("src", src)
                 .call()
                 .map_err(|e| format!("camera {id}: {e}")),
         )?;
@@ -355,6 +417,21 @@ fn event(item: &Value) -> Option<Event> {
     })
 }
 
+/// One Frigate recording entry as a timeline segment.
+fn segment(item: &Value) -> Option<Segment> {
+    let start = item["start_time"].as_f64()?;
+    let end = item["end_time"].as_f64()?;
+    if end <= start {
+        return None;
+    }
+    Some(Segment {
+        start,
+        end,
+        motion: item["motion"].as_u64().unwrap_or(0),
+        objects: item["objects"].as_u64().unwrap_or(0),
+    })
+}
+
 fn stream(r: ureq::http::Response<ureq::Body>, kind: &str) -> Stream {
     let header = |name: &str| {
         r.headers()
@@ -412,5 +489,19 @@ mod tests {
     fn ways_parse() {
         assert!(Way::parse("left").is_some());
         assert!(Way::parse("spin").is_none());
+    }
+
+    #[test]
+    fn a_recording_reads_as_a_segment() {
+        let item = json!({
+            "start_time": 1700000000.0,
+            "end_time": 1700000010.0,
+            "motion": 42,
+            "objects": 2
+        });
+        let s = segment(&item).unwrap();
+        assert_eq!(s.motion, 42);
+        assert_eq!(s.objects, 2);
+        assert!(segment(&json!({"start_time": 10.0, "end_time": 5.0})).is_none());
     }
 }

@@ -1,0 +1,1352 @@
+<!doctype html>
+<!--
+  hob home console (home.su.is): live cameras, 24-hour scrubbable recording
+  timeline, event review, pan/tilt, weather, indoor air and calendar.
+  Reads exclusively from /api/v1 with no build step or external assets.
+-->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>hob — Home</title>
+<style>
+:root {
+  --bg: #0c0e11;
+  --panel: #13161b;
+  --panel-2: #191d24;
+  --hover: #20252f;
+  --ink: #eef1f5;
+  --muted: #8b94a3;
+  --dim: #5c6472;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --live: #ef4444;
+  --alert: #f97316;
+  --ok: #22c55e;
+  --warn: #eab308;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+[data-theme="light"] {
+  --bg: #f5f5f3;
+  --panel: #ffffff;
+  --panel-2: #f0f0ec;
+  --hover: #e7e7e2;
+  --ink: #121417;
+  --muted: #5b6370;
+  --dim: #8a929f;
+  --line: rgba(18, 20, 23, 0.09);
+  --line-strong: rgba(18, 20, 23, 0.18);
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.11);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.4; -webkit-font-smoothing: antialiased; }
+button, select { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Header */
+.topbar {
+  position: sticky; top: 0; z-index: 30;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 18px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+}
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+.brand-mark { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
+.brand-mark.degraded { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent); }
+.clock { font-family: var(--mono); font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.pills { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.pills::-webkit-scrollbar { display: none; }
+.pill {
+  display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+  padding: 5px 10px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--line);
+  font-size: 12.5px; color: var(--muted); transition: border-color .15s, background .15s;
+}
+.pill:hover { border-color: var(--line-strong); background: var(--panel-2); color: var(--ink); }
+.pill b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.dot.ok { background: var(--ok); }
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--live); }
+
+.nav-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.seg {
+  display: inline-flex; padding: 2px; border-radius: 9px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+.seg button {
+  padding: 5px 12px; border-radius: 7px; font-size: 12.5px; font-weight: 500; color: var(--muted);
+  transition: background .15s, color .15s;
+}
+.seg button.on { background: var(--panel-2); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.icon-btn {
+  width: 32px; height: 32px; border-radius: 8px;
+  display: grid; place-items: center;
+  background: var(--panel); border: 1px solid var(--line); color: var(--muted);
+}
+.icon-btn:hover { color: var(--ink); border-color: var(--line-strong); }
+
+/* Layout */
+.view { display: none; max-width: 1640px; margin: 0 auto; padding: 16px 18px 28px; }
+.view.active { display: block; }
+
+.cam-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 1080px) {
+  .cam-shell { grid-template-columns: 1fr; }
+}
+
+/* Stage controls bar */
+.bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.bar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 11px; border-radius: var(--radius-sm);
+  background: var(--panel); border: 1px solid var(--line);
+  font-size: 12.5px; font-weight: 500; color: var(--ink);
+  transition: background .15s, border-color .15s;
+}
+.btn:hover { background: var(--panel-2); border-color: var(--line-strong); }
+.btn.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--ink); }
+.btn.live-on { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
+[data-theme="light"] .btn.live-on { color: #b91c1c; }
+.btn.sm { padding: 4px 9px; font-size: 12px; }
+select.btn { padding-right: 22px; }
+
+/* Camera Grid */
+.cam-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 12px;
+}
+@media (max-width: 640px) {
+  .cam-grid { grid-template-columns: 1fr; }
+}
+.cam-card {
+  position: relative; aspect-ratio: 16 / 9;
+  border-radius: var(--radius); overflow: hidden;
+  background: #000; border: 1px solid var(--line);
+  cursor: pointer; transition: border-color .15s, transform .15s;
+}
+.cam-card:hover { border-color: var(--line-strong); }
+.cam-card img, .cam-card video {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
+}
+.cam-grad {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(0,0,0,0.45) 0%, transparent 28%, transparent 70%, rgba(0,0,0,0.68) 100%);
+}
+.cam-top {
+  position: absolute; top: 10px; left: 10px; right: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  pointer-events: none;
+}
+.cam-top > * { pointer-events: auto; }
+.badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 8px; border-radius: 999px;
+  background: rgba(12, 14, 17, 0.72); backdrop-filter: blur(6px);
+  color: #fff; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+}
+.badge .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--live); animation: pulse 1.6s infinite; }
+.badge.clip { background: rgba(249, 115, 22, 0.88); }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+.cam-bot {
+  position: absolute; left: 12px; right: 12px; bottom: 10px;
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 8px;
+  pointer-events: none;
+}
+.cam-bot > * { pointer-events: auto; }
+.cam-name { color: #fff; font-weight: 600; font-size: 14px; text-shadow: 0 1px 4px #000b; }
+.cam-sub { color: rgba(255,255,255,0.75); font-size: 11.5px; font-family: var(--mono); }
+.cam-mini-actions { display: flex; gap: 6px; }
+.glass-btn {
+  padding: 4px 8px; border-radius: 7px;
+  background: rgba(12, 14, 17, 0.68); backdrop-filter: blur(6px);
+  border: 1px solid rgba(255,255,255,0.16); color: #fff;
+  font-size: 11.5px; font-weight: 500;
+}
+.glass-btn:hover { background: rgba(12, 14, 17, 0.9); }
+
+/* Focus Stage */
+.focus-wrap { display: none; flex-direction: column; gap: 12px; }
+.focus-wrap.active { display: flex; }
+.stage-box {
+  position: relative; aspect-ratio: 16 / 9; width: 100%;
+  border-radius: var(--radius); overflow: hidden;
+  background: #000; border: 1px solid var(--line);
+}
+.stage-box img, .stage-box video {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; background: #000;
+}
+.stage-hud {
+  position: absolute; top: 12px; left: 12px; right: 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  pointer-events: none; z-index: 4;
+}
+.stage-hud > * { pointer-events: auto; }
+.stage-status {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 8px 14px; border-radius: 999px;
+  background: rgba(12, 14, 17, 0.8); color: #fff; font-size: 12.5px;
+  pointer-events: none; display: none; z-index: 5;
+}
+.stage-status.show { display: block; }
+
+/* PTZ Pad */
+.ptz {
+  position: absolute; right: 14px; bottom: 52px; z-index: 4;
+  display: grid; grid-template-columns: repeat(3, 34px); grid-template-rows: repeat(3, 34px); gap: 3px;
+  padding: 5px; border-radius: 14px;
+  background: rgba(12, 14, 17, 0.62); backdrop-filter: blur(8px);
+  border: 1px solid rgba(255,255,255,0.14);
+}
+.ptz button {
+  border-radius: 8px; display: grid; place-items: center; color: #fff;
+  background: rgba(255,255,255,0.08); transition: background .1s;
+}
+.ptz button:hover { background: rgba(255,255,255,0.2); }
+.ptz button:active { background: var(--accent); }
+.ptz svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+.ptz .u { grid-column: 2; grid-row: 1; }
+.ptz .l { grid-column: 1; grid-row: 2; }
+.ptz .r { grid-column: 3; grid-row: 2; }
+.ptz .d { grid-column: 2; grid-row: 3; }
+
+/* 24h Timeline Panel */
+.tl-card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 12px 14px;
+}
+.tl-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.tl-title { font-size: 12.5px; font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+.tl-legend { display: flex; align-items: center; gap: 12px; font-size: 11.5px; color: var(--muted); }
+.tl-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.sw { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.tl-canvas-wrap {
+  position: relative; height: 74px; width: 100%;
+  border-radius: var(--radius-sm); overflow: hidden;
+  background: var(--panel-2); border: 1px solid var(--line);
+  cursor: crosshair; user-select: none;
+}
+.tl-canvas-wrap canvas { display: block; width: 100%; height: 100%; }
+.tl-tip {
+  position: absolute; top: 6px; transform: translateX(-50%);
+  padding: 2px 7px; border-radius: 5px;
+  background: rgba(12, 14, 17, 0.9); color: #fff;
+  font-family: var(--mono); font-size: 11px; white-space: nowrap;
+  pointer-events: none; display: none; z-index: 3;
+}
+.tl-hours {
+  display: flex; justify-content: space-between; margin-top: 5px;
+  font-family: var(--mono); font-size: 10.5px; color: var(--dim);
+}
+
+/* Events Rail */
+.rail {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  display: flex; flex-direction: column; max-height: calc(100vh - 88px); overflow: hidden;
+}
+@media (max-width: 1080px) {
+  .rail { max-height: none; }
+}
+.rail-head {
+  padding: 12px 14px 10px; border-bottom: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 9px;
+}
+.rail-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rail-top h2 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.rail-count { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.filter-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.chip {
+  padding: 4px 9px; border-radius: 999px;
+  background: var(--panel-2); border: 1px solid var(--line);
+  font-size: 11.5px; font-weight: 500; color: var(--muted);
+}
+.chip.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--ink); }
+.rail-list { overflow-y: auto; padding: 6px 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.day-lbl {
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--dim); padding: 10px 4px 4px;
+}
+.ev {
+  display: grid; grid-template-columns: 92px minmax(0, 1fr) 26px; gap: 10px; align-items: center;
+  padding: 7px; border-radius: 9px; text-align: left;
+  border: 1px solid transparent; transition: background .12s, border-color .12s;
+}
+.ev:hover { background: var(--panel-2); }
+.ev.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.ev.reviewed { opacity: 0.56; }
+.ev-thumb {
+  width: 92px; aspect-ratio: 16 / 9; border-radius: 6px; object-fit: cover;
+  background: #000; display: block;
+}
+.ev-body { min-width: 0; }
+.ev-title {
+  display: flex; align-items: center; gap: 6px;
+  font-weight: 600; font-size: 13px; text-transform: capitalize;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ev-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--accent); }
+.ev.alert .ev-dot { background: var(--alert); }
+.ev-meta {
+  font-size: 11.5px; color: var(--muted); font-family: var(--mono);
+  margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ev-check {
+  width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center;
+  color: var(--dim); border: 1px solid transparent;
+}
+.ev-check:hover { color: var(--ok); border-color: var(--line-strong); background: var(--panel); }
+.ev.reviewed .ev-check { color: var(--ok); }
+.empty { color: var(--muted); font-size: 13px; padding: 18px 8px; text-align: center; }
+
+/* House Overview Tab */
+.house-grid {
+  display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px;
+}
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 16px 18px;
+}
+.c-air { grid-column: span 4; }
+.c-wx { grid-column: span 8; }
+.c-cal { grid-column: span 12; }
+@media (max-width: 980px) {
+  .c-air, .c-wx, .c-cal { grid-column: span 12; }
+}
+.card-h {
+  display: flex; align-items: baseline; justify-content: space-between;
+  margin-bottom: 14px;
+}
+.card-h h2 { margin: 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.big-num { font-size: 38px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1; }
+.big-unit { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+.kv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 16px; }
+.kv {
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px;
+}
+.kv-k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.kv-v { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+
+.wx-now { display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; }
+.wx-desc { font-size: 16px; font-weight: 500; color: var(--muted); }
+.wx-sub { font-size: 12.5px; color: var(--muted); font-family: var(--mono); margin-top: 6px; }
+.wx-hours {
+  display: flex; gap: 8px; overflow-x: auto; padding: 14px 0 8px; margin-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.wx-h {
+  flex: 0 0 64px; text-align: center; padding: 8px 6px; border-radius: 9px;
+  background: var(--panel-2); border: 1px solid var(--line);
+}
+.wx-h .t { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.wx-h .v { font-weight: 600; font-size: 14px; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.wx-h .r { font-size: 11px; color: var(--accent); }
+.wx-days { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-top: 10px; }
+.wx-d {
+  padding: 9px 10px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 3px;
+}
+.wx-d .dn { font-weight: 600; font-size: 12.5px; }
+.wx-d .dc { font-size: 11.5px; color: var(--muted); }
+.wx-d .dt { font-family: var(--mono); font-size: 12.5px; margin-top: 2px; }
+
+.cal-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.cal-item {
+  padding: 10px 12px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line);
+}
+.cal-when { font-family: var(--mono); font-size: 11.5px; color: var(--accent); }
+.cal-sum { font-weight: 600; font-size: 13.5px; margin-top: 3px; }
+.cal-loc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+/* Health Popover */
+.modal-bg {
+  position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.55);
+  display: none; place-items: center; padding: 16px;
+}
+.modal-bg.open { display: grid; }
+.modal {
+  width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--line-strong);
+  border-radius: var(--radius); padding: 16px 18px;
+}
+.mod-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px;
+}
+.mod-row:first-of-type { border-top: 0; }
+.mod-err { font-family: var(--mono); font-size: 11px; color: var(--alert); max-width: 240px; text-align: right; }
+
+.toast {
+  position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(16px);
+  padding: 8px 14px; border-radius: 999px; background: var(--panel-2); color: var(--ink);
+  border: 1px solid var(--line-strong); font-size: 12.5px; opacity: 0; pointer-events: none;
+  transition: opacity .2s, transform .2s; z-index: 80;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <button class="brand" id="healthBtn" title="System health">
+    <span class="brand-mark" id="healthDot"></span>
+    <span>hob</span>
+    <span class="clock" id="clock"></span>
+  </button>
+
+  <div class="pills">
+    <button class="pill" id="pillWx" title="View weather">Outdoor <b>—</b></button>
+    <button class="pill" id="pillAir" title="View indoor air">Indoor <b>—</b></button>
+    <button class="pill" id="pillCal" title="View schedule">Next <b>—</b></button>
+  </div>
+
+  <div class="nav-right">
+    <div class="seg" role="tablist">
+      <button class="on" data-tab="cameras" role="tab">Cameras</button>
+      <button data-tab="house" role="tab">House</button>
+    </div>
+    <button class="icon-btn" id="themeBtn" title="Toggle theme">☀</button>
+  </div>
+</header>
+
+<main class="view active" id="view-cameras">
+  <div class="cam-shell">
+    <section>
+      <div class="bar">
+        <div class="bar-group">
+          <button class="btn on" id="gridBtn">Grid</button>
+          <button class="btn" id="liveAllBtn">Live All</button>
+          <button class="btn" id="refreshBtn">Refresh</button>
+        </div>
+        <div class="bar-group" id="focusNav" style="display:none">
+          <button class="btn" id="backGridBtn">← All Cameras</button>
+          <select class="btn" id="focusCamSel" aria-label="Camera"></select>
+        </div>
+      </div>
+
+      <!-- Multi-camera Grid -->
+      <div class="cam-grid" id="camGrid"></div>
+
+      <!-- Focused Camera + Clip Stage + 24h Scrubbable Timeline -->
+      <div class="focus-wrap" id="focusWrap">
+        <div class="stage-box" id="stageBox">
+          <img id="stagePoster" alt="">
+          <video id="stageVideo" muted autoplay playsinline></video>
+          <div class="stage-status" id="stageStatus">Loading stream…</div>
+
+          <div class="stage-hud">
+            <div class="bar-group">
+              <span class="badge" id="stageBadge"><span class="pulse"></span><span id="stageBadgeText">LIVE</span></span>
+              <span class="badge" id="stageCamName" style="text-transform:none;letter-spacing:0"></span>
+            </div>
+            <div class="bar-group">
+              <button class="glass-btn" id="hdBtn">SD</button>
+              <button class="glass-btn" id="muteBtn">Muted</button>
+              <button class="glass-btn" id="snapBtn">Snapshot</button>
+              <button class="glass-btn" id="toLiveBtn" style="display:none">Back to Live</button>
+            </div>
+          </div>
+
+          <div class="ptz" id="ptzPad" style="display:none" aria-label="Pan and tilt controls">
+            <button class="u" data-way="up" title="Tilt up (↑)"><svg viewBox="0 0 24 24"><path d="M5 15l7-7 7 7"/></svg></button>
+            <button class="l" data-way="left" title="Pan left (←)"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <button class="r" data-way="right" title="Pan right (→)"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+            <button class="d" data-way="down" title="Tilt down (↓)"><svg viewBox="0 0 24 24"><path d="M5 9l7 7 7-7"/></svg></button>
+          </div>
+        </div>
+
+        <div class="tl-card">
+          <div class="tl-head">
+            <div class="tl-title">
+              <span>24-Hour Timeline</span>
+              <select class="btn sm" id="tlDaySel" aria-label="Timeline day"></select>
+              <button class="btn sm" id="stepBackBtn" title="Back 30s">−30s</button>
+              <button class="btn sm" id="stepFwdBtn" title="Forward 30s">+30s</button>
+              <button class="btn sm live-on" id="tlLiveBtn">● Live</button>
+            </div>
+            <div class="tl-legend">
+              <span><i class="sw" style="background:#3f4756"></i>Recorded</span>
+              <span><i class="sw" style="background:#60a5fa"></i>Motion</span>
+              <span><i class="sw" style="background:#f97316"></i>Alert</span>
+            </div>
+          </div>
+          <div class="tl-canvas-wrap" id="tlWrap">
+            <canvas id="tlCanvas"></canvas>
+            <div class="tl-tip" id="tlTip"></div>
+          </div>
+          <div class="tl-hours" id="tlHours"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Activity & Events Rail -->
+    <aside class="rail">
+      <div class="rail-head">
+        <div class="rail-top">
+          <h2>Activity</h2>
+          <span class="rail-count" id="evCount"></span>
+        </div>
+        <div class="filter-row">
+          <button class="chip on" data-sev="all">All</button>
+          <button class="chip" data-sev="alert">Alerts</button>
+          <button class="chip" id="unrevChip">Unreviewed</button>
+        </div>
+        <div class="filter-row">
+          <select class="btn sm" id="evCamSel" style="flex:1"><option value="">All cameras</option></select>
+          <select class="btn sm" id="evSpanSel">
+            <option value="86400">24h</option>
+            <option value="172800">48h</option>
+            <option value="604800">7d</option>
+          </select>
+        </div>
+      </div>
+      <div class="rail-list" id="evList"><p class="empty">Loading activity…</p></div>
+    </aside>
+  </div>
+</main>
+
+<main class="view" id="view-house">
+  <div class="house-grid">
+    <section class="card c-air">
+      <div class="card-h"><h2>Indoor Air</h2><span class="rail-count" id="airStatus"></span></div>
+      <div id="airBody"><p class="empty">Loading sensor…</p></div>
+    </section>
+    <section class="card c-wx">
+      <div class="card-h"><h2>Weather</h2><span class="rail-count" id="wxSun"></span></div>
+      <div id="wxBody"><p class="empty">Loading forecast…</p></div>
+    </section>
+    <section class="card c-cal">
+      <div class="card-h"><h2>Upcoming Schedule</h2><span class="rail-count" id="calDays"></span></div>
+      <div id="calBody"><p class="empty">Loading calendar…</p></div>
+    </section>
+  </div>
+</main>
+
+<div class="modal-bg" id="healthModal">
+  <div class="modal">
+    <div class="card-h" style="margin-bottom:8px">
+      <h2>System Health</h2>
+      <button class="btn sm" id="closeHealthBtn">Close</button>
+    </div>
+    <div id="healthRows"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+
+const WMO = {
+  0: "Clear", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+  45: "Fog", 48: "Rime fog", 51: "Light drizzle", 53: "Drizzle", 55: "Dense drizzle",
+  61: "Light rain", 63: "Rain", 65: "Heavy rain", 66: "Freezing rain", 67: "Heavy freezing rain",
+  71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains",
+  80: "Rain showers", 81: "Showers", 82: "Heavy showers", 85: "Snow showers", 86: "Heavy snow showers",
+  95: "Thunderstorm", 96: "Thunderstorm & hail", 99: "Severe storm",
+};
+
+const state = {
+  theme: localStorage.getItem("hob_theme") || "dark",
+  tab: "cameras",
+  boot: null,
+  cameras: [],
+  events: [],
+  sev: "all",
+  unreviewedOnly: false,
+  evCam: "",
+  evSpan: 86400,
+  liveAll: false,
+  focusCam: null,     // camera id when in Focus Stage
+  focusHd: false,
+  focusMode: "live",  // "live" | "clip"
+  activeEventId: null,
+  clipStart: null,
+  clipEnd: null,
+  tlDayOffset: 0,     // 0 = today, 1 = yesterday, ...
+  tlSegments: [],
+  tlEvents: [],
+  tlWindow: { after: 0, before: 0 },
+};
+
+let toastTimer = 0;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  if (r.status === 204) return null;
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+  return r.json();
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme;
+  $("themeBtn").textContent = state.theme === "dark" ? "☀" : "☾";
+  localStorage.setItem("hob_theme", state.theme);
+  drawTimeline();
+}
+
+function tickClock() {
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+}
+tickClock();
+setInterval(tickClock, 1000);
+
+function fmtTime(sec) {
+  return new Date(sec * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+function fmtTimeSec(sec) {
+  return new Date(sec * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+}
+function relTime(sec) {
+  const d = Math.max(0, Math.floor(Date.now() / 1000 - sec));
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+  return `${Math.floor(d / 86400)}d ago`;
+}
+
+// ---------- Tabs ----------
+function setTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  document.querySelectorAll("main.view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
+  if (tab === "house") loadHouse();
+}
+document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+$("pillWx").addEventListener("click", () => setTab("house"));
+$("pillAir").addEventListener("click", () => setTab("house"));
+$("pillCal").addEventListener("click", () => setTab("house"));
+
+$("themeBtn").addEventListener("click", () => {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  applyTheme();
+});
+
+// ---------- Health & Top Pills ----------
+async function loadHealth() {
+  try {
+    const h = await api("/api/v1/health");
+    if (state.boot && h.boot && h.boot !== state.boot) {
+      location.reload();
+      return;
+    }
+    state.boot = h.boot;
+    const mods = h.modules || [];
+    const anyBad = mods.some((m) => m.error);
+    $("healthDot").classList.toggle("degraded", anyBad);
+    const box = $("healthRows");
+    box.replaceChildren();
+    for (const m of mods) {
+      const row = el("div", "mod-row");
+      const left = el("div");
+      left.style.display = "flex";
+      left.style.alignItems = "center";
+      left.style.gap = "8px";
+      left.append(el("span", `dot ${m.error ? "warn" : "ok"}`), el("b", null, m.module));
+      const right = el("div", m.error ? "mod-err" : "rail-count", m.error || (m.last_good ? `ok · ${relTime(m.last_good)}` : "idle"));
+      row.append(left, right);
+      box.append(row);
+    }
+  } catch {}
+}
+
+$("healthBtn").addEventListener("click", () => { loadHealth(); $("healthModal").classList.add("open"); });
+$("closeHealthBtn").addEventListener("click", () => $("healthModal").classList.remove("open"));
+$("healthModal").addEventListener("click", (e) => { if (e.target === $("healthModal")) $("healthModal").classList.remove("open"); });
+
+async function loadPills() {
+  try {
+    const w = await api("/api/v1/weather");
+    if (w && w.now) {
+      const desc = WMO[w.now.code] || "";
+      $("pillWx").innerHTML = `Outdoor <b>${Math.round(w.now.temp)}°F</b> ${desc}`;
+    }
+  } catch {}
+  try {
+    const a = await api("/api/v1/air");
+    if (a) {
+      const cls = a.co2 < 800 ? "ok" : a.co2 < 1200 ? "warn" : "bad";
+      $("pillAir").innerHTML = `<span class="dot ${cls}"></span>Indoor <b>${Math.round(a.temp)}°F</b> · <b>${Math.round(a.co2)}</b> ppm`;
+    }
+  } catch {}
+  try {
+    const c = await api("/api/v1/calendar");
+    if (c && c.events && c.events.length) {
+      const first = c.events[0];
+      const when = first.start.includes("T")
+        ? new Date(first.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+        : first.start.slice(5);
+      $("pillCal").innerHTML = `Next <b>${first.summary}</b> (${when})`;
+    } else {
+      $("pillCal").innerHTML = `Next <b>Clear week</b>`;
+    }
+  } catch {}
+}
+
+// ---------- House Tab ----------
+async function loadHouse() {
+  try {
+    const a = await api("/api/v1/air");
+    const status = a.co2 < 800 ? "Fresh" : a.co2 < 1200 ? "Moderate" : "Ventilate";
+    const cls = a.co2 < 800 ? "ok" : a.co2 < 1200 ? "warn" : "bad";
+    $("airStatus").innerHTML = `<span class="dot ${cls}" style="display:inline-block;margin-right:6px"></span>${status}`;
+    $("airBody").innerHTML = `
+      <div><span class="big-num">${Math.round(a.co2)}</span><span class="big-unit">ppm CO₂</span></div>
+      <div class="kv-grid">
+        <div class="kv"><div class="kv-k">Temperature</div><div class="kv-v">${a.temp.toFixed(1)}°F</div></div>
+        <div class="kv"><div class="kv-k">Humidity</div><div class="kv-v">${Math.round(a.humidity)}%</div></div>
+        <div class="kv"><div class="kv-k">PM 2.5</div><div class="kv-v">${a.pm25.toFixed(1)} µg/m³</div></div>
+        <div class="kv"><div class="kv-k">VOC / NOx</div><div class="kv-v">${Math.round(a.voc)} / ${Math.round(a.nox)}</div></div>
+      </div>`;
+  } catch { $("airBody").innerHTML = `<p class="empty">Air sensor unavailable.</p>`; }
+
+  try {
+    const w = await api("/api/v1/weather");
+    const today = w.days && w.days[0];
+    if (today) $("wxSun").textContent = `Sunrise ${today.sunrise.slice(11,16)} · Sunset ${today.sunset.slice(11,16)}`;
+    const hrs = (w.hours || []).slice(0, 18).map((h) => `
+      <div class="wx-h">
+        <div class="t">${new Date(h.time).toLocaleTimeString([], { hour: "numeric" })}</div>
+        <div class="v">${Math.round(h.temp)}°</div>
+        <div class="r">${h.rain != null ? `${h.rain}%` : "—"}</div>
+      </div>`).join("");
+    const days = (w.days || []).map((d) => {
+      const dt = new Date(d.date + "T12:00:00");
+      return `
+        <div class="wx-d">
+          <div class="dn">${dt.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</div>
+          <div class="dc">${WMO[d.code] || ""}</div>
+          <div class="dt"><b>${Math.round(d.high)}°</b> / ${Math.round(d.low)}°${d.rain ? ` · ${d.rain}%` : ""}</div>
+        </div>`;
+    }).join("");
+    $("wxBody").innerHTML = `
+      <div class="wx-now">
+        <div><span class="big-num">${Math.round(w.now.temp)}°</span><span class="big-unit">F</span></div>
+        <div class="wx-desc">${WMO[w.now.code] || ""} · Feels ${Math.round(w.now.feels)}°</div>
+      </div>
+      <div class="wx-sub">Humidity ${Math.round(w.now.humidity)}% · Dew ${Math.round(w.now.dew)}° · Wind ${Math.round(w.now.wind)} mph (gust ${Math.round(w.now.gust)}) · UV ${w.now.uv.toFixed(1)}</div>
+      <div class="wx-hours">${hrs}</div>
+      <div class="wx-days">${days}</div>`;
+  } catch { $("wxBody").innerHTML = `<p class="empty">Weather unavailable.</p>`; }
+
+  try {
+    const c = await api("/api/v1/calendar");
+    $("calDays").textContent = `Next ${c.days || 7} days`;
+    if (!c.events || !c.events.length) {
+      $("calBody").innerHTML = `<p class="empty">No upcoming events.</p>`;
+    } else {
+      const list = el("div", "cal-list");
+      for (const e of c.events) {
+        const card = el("div", "cal-item");
+        const when = e.start.includes("T")
+          ? new Date(e.start).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+          : new Date(e.start + "T12:00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }) + " · All day";
+        card.append(el("div", "cal-when", `${when} · ${e.calendar}`));
+        card.append(el("div", "cal-sum", e.summary));
+        if (e.location) card.append(el("div", "cal-loc", e.location));
+        list.append(card);
+      }
+      $("calBody").replaceChildren(list);
+    }
+  } catch { $("calBody").innerHTML = `<p class="empty">Calendar unavailable.</p>`; }
+}
+
+// ---------- Cameras Grid ----------
+let stillTimer = 0;
+
+function stopGridVideos() {
+  for (const v of $("camGrid").querySelectorAll("video")) {
+    v.removeAttribute("src");
+    v.load();
+    v.remove();
+  }
+}
+
+function stopStageVideo() {
+  const v = $("stageVideo");
+  v.removeAttribute("src");
+  v.load();
+}
+
+function startCardLive(card, camId) {
+  if (card.querySelector("video")) return;
+  const v = el("video");
+  v.muted = v.autoplay = v.playsInline = true;
+  v.src = `/api/v1/cameras/${encodeURIComponent(camId)}/live.mp4?t=${Date.now()}`;
+  const img = card.querySelector("img");
+  card.insertBefore(v, img.nextSibling);
+  const badge = card.querySelector(".badge");
+  if (badge) badge.innerHTML = `<span class="pulse"></span>LIVE`;
+  v.play().catch(() => {});
+}
+
+function stopCardLive(card) {
+  const v = card.querySelector("video");
+  if (v) { v.removeAttribute("src"); v.load(); v.remove(); }
+  const badge = card.querySelector(".badge");
+  if (badge) badge.textContent = "STILL";
+}
+
+function renderGrid() {
+  clearInterval(stillTimer);
+  stopGridVideos();
+  const grid = $("camGrid");
+  grid.replaceChildren();
+
+  for (const c of state.cameras) {
+    const card = el("div", "cam-card");
+    card.dataset.cam = c.id;
+    const img = el("img");
+    img.alt = c.name;
+    const refreshStill = () => {
+      img.src = `/api/v1/cameras/${encodeURIComponent(c.id)}/snapshot.jpg?h=480&t=${Date.now()}`;
+    };
+    refreshStill();
+
+    const grad = el("div", "cam-grad");
+    const top = el("div", "cam-top");
+    const badge = el("span", "badge", state.liveAll ? "" : "STILL");
+    if (state.liveAll) badge.innerHTML = `<span class="pulse"></span>LIVE`;
+    const liveBtn = el("button", "glass-btn", state.liveAll ? "Stop" : "Live");
+    liveBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (card.querySelector("video")) {
+        stopCardLive(card);
+        liveBtn.textContent = "Live";
+      } else {
+        startCardLive(card, c.id);
+        liveBtn.textContent = "Stop";
+      }
+    });
+    top.append(badge, liveBtn);
+
+    const bot = el("div", "cam-bot");
+    const info = el("div");
+    info.append(el("div", "cam-name", c.name), el("div", "cam-sub", c.turns ? `${c.id} · PTZ` : c.id));
+    const focusBtn = el("button", "glass-btn", "Timeline & Focus →");
+    focusBtn.addEventListener("click", (e) => { e.stopPropagation(); openFocus(c.id); });
+    bot.append(info, focusBtn);
+
+    card.append(img, grad, top, bot);
+    card.refreshStill = refreshStill;
+    card.addEventListener("click", () => openFocus(c.id));
+    grid.append(card);
+    if (state.liveAll) startCardLive(card, c.id);
+  }
+
+  stillTimer = setInterval(() => {
+    if (document.hidden || state.focusCam || state.tab !== "cameras") return;
+    for (const card of grid.children) {
+      if (!card.querySelector("video") && card.refreshStill) card.refreshStill();
+    }
+  }, 8000);
+}
+
+$("liveAllBtn").addEventListener("click", () => {
+  state.liveAll = !state.liveAll;
+  $("liveAllBtn").classList.toggle("live-on", state.liveAll);
+  $("liveAllBtn").textContent = state.liveAll ? "● Live All" : "Live All";
+  if (state.focusCam) closeFocus();
+  else renderGrid();
+});
+
+$("gridBtn").addEventListener("click", () => { if (state.focusCam) closeFocus(); });
+$("backGridBtn").addEventListener("click", closeFocus);
+
+// ---------- Focus Theater + Timeline ----------
+function populateDaySelect() {
+  const sel = $("tlDaySel");
+  sel.replaceChildren();
+  for (let i = 0; i < 7; i++) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const label = i === 0 ? "Today" : i === 1 ? "Yesterday" : d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    const opt = el("option", null, label);
+    opt.value = String(i);
+    sel.append(opt);
+  }
+  sel.value = String(state.tlDayOffset);
+}
+
+function dayWindow(offset) {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset, 0, 0, 0);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset + 1, 0, 0, 0);
+  return { after: Math.floor(start.getTime() / 1000), before: Math.floor(end.getTime() / 1000) };
+}
+
+function openFocus(camId, clipOpts = null) {
+  stopGridVideos();
+  state.focusCam = camId;
+  $("camGrid").style.display = "none";
+  $("focusWrap").classList.add("active");
+  $("focusNav").style.display = "flex";
+  $("gridBtn").classList.remove("on");
+  $("focusCamSel").value = camId;
+
+  const cam = state.cameras.find((c) => c.id === camId);
+  $("stageCamName").textContent = cam ? cam.name : camId;
+  $("ptzPad").style.display = cam && cam.turns ? "grid" : "none";
+  $("stagePoster").src = `/api/v1/cameras/${encodeURIComponent(camId)}/snapshot.jpg?h=720&t=${Date.now()}`;
+
+  populateDaySelect();
+  if (clipOpts) {
+    playClipRange(camId, clipOpts.start, clipOpts.end, clipOpts.eventId || null, clipOpts.label || null);
+  } else {
+    playFocusLive();
+  }
+  loadTimelineData();
+}
+
+function closeFocus() {
+  stopStageVideo();
+  state.focusCam = null;
+  state.activeEventId = null;
+  state.focusMode = "live";
+  $("focusWrap").classList.remove("active");
+  $("focusNav").style.display = "none";
+  $("camGrid").style.display = "grid";
+  $("gridBtn").classList.add("on");
+  renderEvents();
+  renderGrid();
+}
+
+function setStageStatus(msg) {
+  const s = $("stageStatus");
+  if (!msg) { s.classList.remove("show"); return; }
+  s.textContent = msg;
+  s.classList.add("show");
+}
+
+function playFocusLive() {
+  if (!state.focusCam) return;
+  state.focusMode = "live";
+  state.activeEventId = null;
+  state.clipStart = null;
+  state.clipEnd = null;
+  $("stageBadge").classList.remove("clip");
+  $("stageBadge").innerHTML = `<span class="pulse"></span><span>LIVE${state.focusHd ? " · HD" : ""}</span>`;
+  $("toLiveBtn").style.display = "none";
+  $("tlLiveBtn").classList.add("live-on");
+  $("hdBtn").style.display = "inline-block";
+  $("hdBtn").textContent = state.focusHd ? "HD" : "SD";
+
+  const v = $("stageVideo");
+  v.controls = false;
+  v.loop = false;
+  setStageStatus("Connecting live stream…");
+  v.src = `/api/v1/cameras/${encodeURIComponent(state.focusCam)}/live.mp4?hd=${state.focusHd ? 1 : 0}&t=${Date.now()}`;
+  v.play().catch(() => {});
+  renderEvents();
+  drawTimeline();
+}
+
+function playClipRange(camId, start, end, eventId = null, label = null) {
+  state.focusMode = "clip";
+  state.activeEventId = eventId;
+  state.clipStart = start;
+  state.clipEnd = end;
+  $("stageBadge").classList.add("clip");
+  $("stageBadge").textContent = label || `CLIP · ${fmtTimeSec(start)}`;
+  $("toLiveBtn").style.display = "inline-block";
+  $("tlLiveBtn").classList.remove("live-on");
+  $("hdBtn").style.display = "none";
+
+  const v = $("stageVideo");
+  v.controls = true;
+  setStageStatus("Loading clip…");
+  v.src = eventId
+    ? `/api/v1/events/${encodeURIComponent(eventId)}/clip.mp4`
+    : `/api/v1/cameras/${encodeURIComponent(camId)}/clip.mp4?start=${Math.floor(start)}&end=${Math.ceil(end)}`;
+  v.play().catch(() => {});
+  renderEvents();
+  drawTimeline();
+}
+
+const sv = $("stageVideo");
+sv.addEventListener("playing", () => setStageStatus(""));
+sv.addEventListener("canplay", () => setStageStatus(""));
+sv.addEventListener("error", () => setStageStatus("No footage available for this time"));
+
+$("toLiveBtn").addEventListener("click", playFocusLive);
+$("tlLiveBtn").addEventListener("click", playFocusLive);
+
+$("hdBtn").addEventListener("click", () => {
+  state.focusHd = !state.focusHd;
+  if (state.focusMode === "live") playFocusLive();
+});
+
+$("muteBtn").addEventListener("click", () => {
+  sv.muted = !sv.muted;
+  $("muteBtn").textContent = sv.muted ? "Muted" : "Audio On";
+});
+
+$("snapBtn").addEventListener("click", () => {
+  if (!state.focusCam) return;
+  const a = document.createElement("a");
+  a.href = `/api/v1/cameras/${encodeURIComponent(state.focusCam)}/snapshot.jpg?t=${Date.now()}`;
+  a.download = `${state.focusCam}-${Date.now()}.jpg`;
+  a.click();
+});
+
+$("focusCamSel").addEventListener("change", (e) => {
+  openFocus(e.target.value);
+});
+
+$("tlDaySel").addEventListener("change", (e) => {
+  state.tlDayOffset = Number(e.target.value);
+  loadTimelineData();
+});
+
+$("stepBackBtn").addEventListener("click", () => {
+  if (!state.focusCam) return;
+  const base = state.clipStart != null ? state.clipStart - 30 : Math.floor(Date.now() / 1000) - 60;
+  playClipRange(state.focusCam, base, base + 90);
+});
+$("stepFwdBtn").addEventListener("click", () => {
+  if (!state.focusCam) return;
+  if (state.clipStart == null) return playFocusLive();
+  const next = state.clipStart + 30;
+  if (next >= Date.now() / 1000 - 15) return playFocusLive();
+  playClipRange(state.focusCam, next, Math.min(next + 90, Math.floor(Date.now() / 1000)));
+});
+
+// PTZ Hold-to-Turn + Keyboard Arrows
+function bindPtz() {
+  for (const b of $("ptzPad").querySelectorAll("button[data-way]")) {
+    const way = b.dataset.way;
+    let timer = 0;
+    const go = () => {
+      if (!state.focusCam) return;
+      fetch(`/api/v1/cameras/${encodeURIComponent(state.focusCam)}/turn/${way}`, { method: "POST" }).catch(() => {});
+    };
+    const end = () => { clearInterval(timer); timer = 0; };
+    b.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      b.setPointerCapture(e.pointerId);
+      go();
+      clearInterval(timer);
+      timer = setInterval(go, 320);
+    });
+    for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ev, end);
+  }
+  window.addEventListener("keydown", (e) => {
+    if (!state.focusCam || state.tab !== "cameras") return;
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    const map = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+    if (map[e.key]) {
+      const cam = state.cameras.find((c) => c.id === state.focusCam);
+      if (!cam || !cam.turns) return;
+      e.preventDefault();
+      fetch(`/api/v1/cameras/${encodeURIComponent(state.focusCam)}/turn/${map[e.key]}`, { method: "POST" }).catch(() => {});
+    } else if (e.key === "Escape") {
+      closeFocus();
+    }
+  });
+}
+bindPtz();
+
+// ---------- 24h Canvas Timeline ----------
+async function loadTimelineData() {
+  if (!state.focusCam) return;
+  const win = dayWindow(state.tlDayOffset);
+  state.tlWindow = win;
+  const hoursEl = $("tlHours");
+  hoursEl.replaceChildren();
+  for (let h = 0; h <= 24; h += 3) {
+    const lbl = h === 0 ? "12a" : h === 12 ? "12p" : h === 24 ? "12a" : h < 12 ? `${h}a` : `${h - 12}p`;
+    hoursEl.append(el("span", null, lbl));
+  }
+  try {
+    const [segs, evs] = await Promise.all([
+      api(`/api/v1/cameras/${encodeURIComponent(state.focusCam)}/timeline?after=${win.after}&before=${win.before}`),
+      api(`/api/v1/events?camera=${encodeURIComponent(state.focusCam)}&after=${win.after}&before=${win.before}&limit=200`),
+    ]);
+    state.tlSegments = segs || [];
+    state.tlEvents = evs || [];
+  } catch {
+    state.tlSegments = [];
+    state.tlEvents = [];
+  }
+  drawTimeline();
+}
+
+function drawTimeline(hoverX = null) {
+  const wrap = $("tlWrap");
+  const canvas = $("tlCanvas");
+  if (!wrap || !canvas || !state.focusCam) return;
+  const rect = wrap.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  const W = rect.width;
+  const H = rect.height;
+  const { after, before } = state.tlWindow;
+  const span = Math.max(1, before - after);
+  const toX = (t) => ((t - after) / span) * W;
+
+  ctx.clearRect(0, 0, W, H);
+
+  // Hour grid lines
+  ctx.strokeStyle = state.theme === "dark" ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.07)";
+  ctx.lineWidth = 1;
+  for (let h = 1; h < 24; h++) {
+    const x = Math.round((h / 24) * W) + 0.5;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+
+  // Recorded segments + motion bars
+  const baseColor = state.theme === "dark" ? "#353c4a" : "#c8cdd6";
+  const motionColor = "#60a5fa";
+  for (const s of state.tlSegments) {
+    const x1 = Math.max(0, toX(s.start));
+    const x2 = Math.min(W, toX(s.end));
+    const bw = Math.max(1.2, x2 - x1);
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(x1, H - 18, bw, 18);
+    if (s.motion > 0) {
+      const mh = Math.min(H - 22, Math.max(3, Math.log10(s.motion + 1) * 14));
+      ctx.fillStyle = motionColor;
+      ctx.fillRect(x1, H - 18 - mh, bw, mh);
+    }
+  }
+
+  // Event markers (alerts in orange, detections in blue)
+  for (const e of state.tlEvents) {
+    const x1 = Math.max(0, toX(e.start));
+    const x2 = Math.min(W, toX(e.end || e.start + 10));
+    const bw = Math.max(3, x2 - x1);
+    ctx.fillStyle = e.severity === "alert" ? "#f97316" : "#3b82f6";
+    ctx.fillRect(x1, 4, bw, 12);
+  }
+
+  // Active clip highlight
+  if (state.focusMode === "clip" && state.clipStart != null) {
+    const cx1 = toX(state.clipStart);
+    const cx2 = toX(state.clipEnd || state.clipStart + 60);
+    ctx.fillStyle = "rgba(249, 115, 22, 0.28)";
+    ctx.fillRect(cx1, 0, Math.max(4, cx2 - cx1), H);
+    ctx.strokeStyle = "#f97316";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx1, 0); ctx.lineTo(cx1, H); ctx.stroke();
+  }
+
+  // Current time marker (if today)
+  const nowSec = Date.now() / 1000;
+  if (nowSec >= after && nowSec <= before) {
+    const nx = toX(nowSec);
+    ctx.strokeStyle = "#ef4444";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(nx, 0); ctx.lineTo(nx, H); ctx.stroke();
+  }
+
+  // Hover hairline
+  if (hoverX != null) {
+    ctx.strokeStyle = state.theme === "dark" ? "rgba(255,255,255,0.75)" : "rgba(0,0,0,0.65)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(hoverX, 0); ctx.lineTo(hoverX, H); ctx.stroke();
+  }
+}
+
+const tlWrap = $("tlWrap");
+tlWrap.addEventListener("mousemove", (e) => {
+  const rect = tlWrap.getBoundingClientRect();
+  const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+  const t = state.tlWindow.after + (x / rect.width) * (state.tlWindow.before - state.tlWindow.after);
+  const tip = $("tlTip");
+  const hitEv = state.tlEvents.find((ev) => t >= ev.start - 60 && t <= (ev.end || ev.start) + 60);
+  tip.textContent = hitEv ? `${fmtTime(t)} · ${hitEv.objects.join(", ") || hitEv.severity}` : fmtTime(t);
+  tip.style.left = `${Math.max(52, Math.min(rect.width - 52, x))}px`;
+  tip.style.display = "block";
+  drawTimeline(x);
+});
+tlWrap.addEventListener("mouseleave", () => {
+  $("tlTip").style.display = "none";
+  drawTimeline(null);
+});
+tlWrap.addEventListener("click", (e) => {
+  if (!state.focusCam) return;
+  const rect = tlWrap.getBoundingClientRect();
+  const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+  const t = state.tlWindow.after + (x / rect.width) * (state.tlWindow.before - state.tlWindow.after);
+  const nowSec = Date.now() / 1000;
+  if (t > nowSec - 15) {
+    playFocusLive();
+    return;
+  }
+  const start = Math.max(state.tlWindow.after, t - 5);
+  const end = Math.min(nowSec, start + 90);
+  playClipRange(state.focusCam, start, end);
+});
+new ResizeObserver(() => drawTimeline()).observe(tlWrap);
+
+// ---------- Events Feed ----------
+async function loadEvents() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const qs = new URLSearchParams({ after: String(nowSec - state.evSpan), limit: "150" });
+  if (state.evCam) qs.set("camera", state.evCam);
+  if (state.sev === "alert") qs.set("severity", "alert");
+  try {
+    state.events = await api(`/api/v1/events?${qs.toString()}`);
+    renderEvents();
+  } catch (e) {
+    $("evList").replaceChildren(el("p", "empty", `Could not load events: ${e.message}`));
+  }
+}
+
+function renderEvents() {
+  const list = $("evList");
+  list.replaceChildren();
+  const names = Object.fromEntries(state.cameras.map((c) => [c.id, c.name]));
+  const items = state.events.filter((e) => !state.unreviewedOnly || !e.reviewed);
+  $("evCount").textContent = `${items.length} event${items.length === 1 ? "" : "s"}`;
+
+  if (!items.length) {
+    list.append(el("p", "empty", "No matching activity in this window."));
+    return;
+  }
+
+  let day = "";
+  for (const e of items) {
+    const dt = new Date(e.start * 1000);
+    const dStr = dt.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    if (dStr !== day) { list.append(el("div", "day-lbl", dStr)); day = dStr; }
+
+    const row = el("div", `ev ${e.severity}${e.reviewed ? " reviewed" : ""}${state.activeEventId === e.id ? " active" : ""}`);
+    row.style.cursor = "pointer";
+
+    const thumb = el("img", "ev-thumb");
+    thumb.loading = "lazy";
+    thumb.alt = "";
+    thumb.src = `/api/v1/events/${encodeURIComponent(e.id)}/thumbnail.webp`;
+
+    const body = el("div", "ev-body");
+    const title = el("div", "ev-title");
+    title.append(el("span", "ev-dot"), el("span", null, e.objects.length ? e.objects.join(", ") : e.severity));
+    const dur = e.end ? `${Math.max(1, Math.round(e.end - e.start))}s` : "live";
+    const meta = el("div", "ev-meta", `${fmtTime(e.start)} · ${names[e.camera] || e.camera} · ${dur}`);
+    body.append(title, meta);
+
+    const chk = el("button", "ev-check", "✓");
+    chk.title = e.reviewed ? "Reviewed" : "Mark reviewed";
+    chk.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      try {
+        await api(`/api/v1/events/${encodeURIComponent(e.id)}/reviewed`, { method: "POST" });
+        e.reviewed = true;
+        renderEvents();
+        toast("Marked reviewed");
+      } catch { toast("Failed to mark reviewed"); }
+    });
+
+    row.append(thumb, body, chk);
+    row.addEventListener("click", () => {
+      // Switch timeline day to the event's day
+      const now = new Date();
+      const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const ev0 = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+      state.tlDayOffset = Math.max(0, Math.min(6, Math.round((today0 - ev0) / 86400000)));
+      if (!e.end) {
+        openFocus(e.camera);
+      } else {
+        openFocus(e.camera, {
+          start: e.start,
+          end: e.end,
+          eventId: e.id,
+          label: `${(e.objects.join(", ") || e.severity).toUpperCase()} · ${fmtTime(e.start)}`,
+        });
+      }
+    });
+    list.append(row);
+  }
+}
+
+document.querySelectorAll(".chip[data-sev]").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.sev = b.dataset.sev;
+    document.querySelectorAll(".chip[data-sev]").forEach((x) => x.classList.toggle("on", x === b));
+    loadEvents();
+  });
+});
+$("unrevChip").addEventListener("click", () => {
+  state.unreviewedOnly = !state.unreviewedOnly;
+  $("unrevChip").classList.toggle("on", state.unreviewedOnly);
+  renderEvents();
+});
+$("evCamSel").addEventListener("change", (e) => { state.evCam = e.target.value; loadEvents(); });
+$("evSpanSel").addEventListener("change", (e) => { state.evSpan = Number(e.target.value); loadEvents(); });
+$("refreshBtn").addEventListener("click", () => {
+  loadEvents();
+  loadPills();
+  if (state.focusCam) loadTimelineData();
+  else renderGrid();
+  toast("Refreshed");
+});
+
+// ---------- Boot ----------
+async function boot() {
+  applyTheme();
+  try {
+    state.cameras = await api("/api/v1/cameras");
+  } catch {
+    state.cameras = [];
+  }
+  const evSel = $("evCamSel");
+  const fSel = $("focusCamSel");
+  for (const c of state.cameras) {
+    const o1 = el("option", null, c.name); o1.value = c.id; evSel.append(o1);
+    const o2 = el("option", null, c.name); o2.value = c.id; fSel.append(o2);
+  }
+  renderGrid();
+  await Promise.all([loadEvents(), loadPills(), loadHealth()]);
+
+  setInterval(loadHealth, 30000);
+  setInterval(() => { if (!document.hidden) loadPills(); }, 60000);
+  setInterval(() => { if (!document.hidden && state.tab === "cameras") loadEvents(); }, 20000);
+}
+
+boot();
+</script>
+</body>
+</html>

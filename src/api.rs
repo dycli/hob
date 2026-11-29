@@ -32,6 +32,17 @@ fn frame() -> Response {
     .cache("no-cache")
 }
 
+/// The interactive home console (`home.su.is`): live cameras, scrubbable
+/// timeline, event review, pan/tilt, weather, indoor air and calendar.
+fn home() -> Response {
+    Response::bytes(
+        200,
+        "text/html; charset=utf-8",
+        include_str!("ui/home.html"),
+    )
+    .cache("no-cache")
+}
+
 pub fn failed(f: Fault) -> Response {
     match f {
         Fault::Unknown(s) => Response::text(404, &s),
@@ -57,6 +68,7 @@ pub fn route(app: &Arc<App>, req: &Request) -> Response {
     let get = req.method == "GET" || req.method == "HEAD";
     match (req.method.as_str(), &parts[..]) {
         (_, [""]) if get => frame(),
+        (_, ["home"]) if get => home(),
         ("POST", ["mcp"]) => crate::mcp::post(app, req),
         (_, ["mcp"]) => Response::empty(405),
         // The frame's page before this service polled here for its server's
@@ -121,7 +133,23 @@ fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
             }
         }
         (_, ["cameras", id, "live.mp4"]) if get => {
-            stream(cams().and_then(|c| c.live(id)), "no-store")
+            let hd = matches!(req.query("hd"), Some("1" | "true"));
+            stream(cams().and_then(|c| c.live(id, hd)), "no-store")
+        }
+        (_, ["cameras", id, "timeline"]) if get => {
+            let now = crate::core::now();
+            let before = req.number("before").unwrap_or(now);
+            let after = req.number("after").unwrap_or(before - 86400.0);
+            answer(cams().and_then(|c| c.timeline(id, after, before)))
+        }
+        (_, ["cameras", id, "clip.mp4"]) if get => {
+            let (Some(start), Some(end)) = (req.number("start"), req.number("end")) else {
+                return failed(Fault::Invalid("start and end are required".to_owned()));
+            };
+            stream(
+                cams().and_then(|c| c.range_clip(id, start, end)),
+                "max-age=3600",
+            )
         }
         ("POST", ["cameras", id, "turn", way]) => {
             let Some(way) = Way::parse(way) else {
@@ -143,6 +171,10 @@ fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
             answer(cams().and_then(|c| c.events(&q)))
         }
         (_, ["events", id]) if get => answer(cams().and_then(|c| c.event(id))),
+        ("POST", ["events", id, "reviewed"]) => match cams().and_then(|c| c.mark_reviewed(id)) {
+            Ok(()) => Response::empty(204),
+            Err(f) => failed(f),
+        },
         (_, ["events", id, "thumbnail.webp"]) if get => {
             match cams().and_then(|c| c.thumbnail(id)) {
                 // A review item's picture never changes.
