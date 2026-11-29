@@ -386,6 +386,17 @@ impl Cameras {
         ptz(&self.websocket(), id, "STOP")
     }
 
+    /// Stops the camera immediately (e.g. when a hold button is released),
+    /// superseding any pending auto-stop timer.
+    pub fn stop_now(&self, id: &str) -> Result<(), Fault> {
+        let c = self.camera(id)?;
+        if !c.turns {
+            return Err(Fault::Invalid(format!("camera {id:?} does not turn")));
+        }
+        self.moves.fetch_add(1, Ordering::SeqCst);
+        self.upstream(ptz(&self.websocket(), id, "STOP"))
+    }
+
     fn websocket(&self) -> String {
         let base = self
             .frigate

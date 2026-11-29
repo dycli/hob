@@ -195,8 +195,12 @@ select.btn { padding-right: 22px; }
   background: #000; border: 1px solid var(--line);
 }
 .stage-box img, .stage-box video {
-  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; background: #000;
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block;
 }
+.stage-box video { opacity: 0; transition: opacity .15s; }
+.stage-box video.ready { opacity: 1; }
+.stage-box:fullscreen { border-radius: 0; border: 0; }
+.ptz button.held { background: var(--accent); }
 .stage-hud {
   position: absolute; top: 12px; left: 12px; right: 12px;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -465,6 +469,7 @@ select.btn { padding-right: 22px; }
               <button class="glass-btn" id="hdBtn">SD</button>
               <button class="glass-btn" id="muteBtn">Muted</button>
               <button class="glass-btn" id="snapBtn">Snapshot</button>
+              <button class="glass-btn" id="fsBtn" title="Fullscreen (F)">Fullscreen</button>
               <button class="glass-btn" id="toLiveBtn" style="display:none">Back to Live</button>
             </div>
           </div>
@@ -788,38 +793,223 @@ async function loadHouse() {
   } catch { $("calBody").innerHTML = `<p class="empty">Calendar unavailable.</p>`; }
 }
 
+// ---------- Low-Latency Live Player (WebRTC -> MSE -> MP4) ----------
+const activePlayers = new Map();
+
+function stopLivePlayer(videoEl) {
+  const p = activePlayers.get(videoEl);
+  if (p) {
+    activePlayers.delete(videoEl);
+    p.stop();
+  }
+  videoEl.classList.remove("ready");
+  videoEl.srcObject = null;
+  videoEl.removeAttribute("src");
+  videoEl.load();
+}
+
+function connectLive(videoEl, camId, hd, onMode) {
+  stopLivePlayer(videoEl);
+  const streamName = hd ? camId : `${camId}_sub`;
+  const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+  const wsUrl = `${wsProto}//${location.host}/live/ws?src=${encodeURIComponent(streamName)}`;
+
+  let stopped = false;
+  let ws = null;
+  let pc = null;
+  let ms = null;
+  let sb = null;
+  let objUrl = null;
+  let fallbackTimer = 0;
+  let mode = "";
+
+  const cleanupTransport = () => {
+    clearTimeout(fallbackTimer);
+    if (pc) { try { pc.close(); } catch {} pc = null; }
+    if (ws) { try { ws.onclose = ws.onerror = ws.onmessage = null; ws.close(); } catch {} ws = null; }
+    if (objUrl) { URL.revokeObjectURL(objUrl); objUrl = null; }
+    ms = null; sb = null;
+  };
+
+  const player = {
+    stop() {
+      stopped = true;
+      cleanupTransport();
+    },
+  };
+  activePlayers.set(videoEl, player);
+
+  const fallbackMp4 = () => {
+    if (stopped) return;
+    cleanupTransport();
+    mode = "MP4";
+    if (onMode) onMode(mode);
+    videoEl.srcObject = null;
+    videoEl.src = `/api/v1/cameras/${encodeURIComponent(camId)}/live.mp4?hd=${hd ? 1 : 0}&t=${Date.now()}`;
+    videoEl.play().catch(() => {});
+  };
+
+  const startMse = () => {
+    if (stopped) return;
+    cleanupTransport();
+    const MS = window.ManagedMediaSource || window.MediaSource;
+    if (!MS) return fallbackMp4();
+
+    mode = "MSE";
+    if (onMode) onMode(mode);
+    ms = new MS();
+    objUrl = URL.createObjectURL(ms);
+    videoEl.srcObject = null;
+    videoEl.src = objUrl;
+
+    const queue = [];
+    const flush = () => {
+      if (stopped || !sb || sb.updating || !queue.length) return;
+      try {
+        sb.appendBuffer(queue.shift());
+      } catch {
+        queue.length = 0;
+      }
+      if (videoEl.buffered.length) {
+        const end = videoEl.buffered.end(videoEl.buffered.length - 1);
+        if (end - videoEl.currentTime > 1.5) videoEl.currentTime = end - 0.2;
+      }
+    };
+
+    ms.addEventListener("sourceopen", () => {
+      if (stopped) return;
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => {
+        const codecs = [
+          'video/mp4; codecs="avc1.640029"',
+          'video/mp4; codecs="avc1.42E01E"',
+          'audio/mp4; codecs="mp4a.40.2"',
+        ].filter((c) => MS.isTypeSupported(c)).join(",");
+        ws.send(JSON.stringify({ type: "mse", value: codecs }));
+      };
+      ws.onmessage = (ev) => {
+        if (stopped) return;
+        if (typeof ev.data === "string") {
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch { return; }
+          if (msg.type === "mse" && msg.value && !sb) {
+            try {
+              sb = ms.addSourceBuffer(msg.value);
+              sb.mode = "segments";
+              sb.addEventListener("updateend", flush);
+            } catch {
+              fallbackMp4();
+            }
+          }
+        } else if (sb) {
+          queue.push(ev.data);
+          if (queue.length > 30) queue.splice(0, queue.length - 10);
+          flush();
+          if (videoEl.paused) videoEl.play().catch(() => {});
+        }
+      };
+      ws.onerror = () => fallbackMp4();
+    }, { once: true });
+
+    fallbackTimer = setTimeout(() => {
+      if (!stopped && videoEl.readyState < 2) fallbackMp4();
+    }, 3500);
+  };
+
+  // Try instant WebRTC first (~150ms latency)
+  if (!window.RTCPeerConnection) return startMse();
+  try {
+    mode = "WEBRTC";
+    if (onMode) onMode(mode);
+    pc = new RTCPeerConnection({ iceServers: [] });
+    const remote = new MediaStream();
+    videoEl.srcObject = remote;
+
+    pc.ontrack = (ev) => {
+      if (stopped) return;
+      remote.addTrack(ev.track);
+      videoEl.play().catch(() => {});
+    };
+
+    pc.addTransceiver("video", { direction: "recvonly" });
+    pc.addTransceiver("audio", { direction: "recvonly" });
+
+    ws = new WebSocket(wsUrl);
+    ws.onopen = async () => {
+      if (stopped || !pc) return;
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        ws.send(JSON.stringify({ type: "webrtc/offer", value: offer.sdp }));
+      } catch {
+        startMse();
+      }
+    };
+    pc.onicecandidate = (ev) => {
+      if (stopped || !ws || ws.readyState !== 1) return;
+      if (ev.candidate && ev.candidate.candidate) {
+        ws.send(JSON.stringify({ type: "webrtc/candidate", value: ev.candidate.candidate }));
+      }
+    };
+    ws.onmessage = async (ev) => {
+      if (stopped || !pc || typeof ev.data !== "string") return;
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      try {
+        if (msg.type === "webrtc/answer") {
+          await pc.setRemoteDescription({ type: "answer", sdp: msg.value });
+        } else if (msg.type === "webrtc/candidate" && msg.value) {
+          await pc.addIceCandidate({ candidate: msg.value, sdpMid: "0" });
+        } else if (msg.type === "error") {
+          startMse();
+        }
+      } catch {}
+    };
+    ws.onerror = () => startMse();
+    pc.oniceconnectionstatechange = () => {
+      if (!stopped && pc && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected")) {
+        startMse();
+      }
+    };
+
+    fallbackTimer = setTimeout(() => {
+      if (!stopped && videoEl.readyState < 2) startMse();
+    }, 2400);
+  } catch {
+    startMse();
+  }
+}
+
 // ---------- Cameras Grid ----------
 let stillTimer = 0;
 
 function stopGridVideos() {
   for (const v of $("camGrid").querySelectorAll("video")) {
-    v.removeAttribute("src");
-    v.load();
+    stopLivePlayer(v);
     v.remove();
   }
 }
 
 function stopStageVideo() {
-  const v = $("stageVideo");
-  v.removeAttribute("src");
-  v.load();
+  stopLivePlayer($("stageVideo"));
 }
 
 function startCardLive(card, camId) {
   if (card.querySelector("video")) return;
   const v = el("video");
   v.muted = v.autoplay = v.playsInline = true;
-  v.src = `/api/v1/cameras/${encodeURIComponent(camId)}/live.mp4?t=${Date.now()}`;
   const img = card.querySelector("img");
   card.insertBefore(v, img.nextSibling);
   const badge = card.querySelector(".badge");
   if (badge) badge.innerHTML = `<span class="pulse"></span>LIVE`;
-  v.play().catch(() => {});
+  v.addEventListener("playing", () => v.classList.add("ready"), { once: true });
+  connectLive(v, camId, false, null);
 }
 
 function stopCardLive(card) {
   const v = card.querySelector("video");
-  if (v) { v.removeAttribute("src"); v.load(); v.remove(); }
+  if (v) { stopLivePlayer(v); v.remove(); }
   const badge = card.querySelector(".badge");
   if (badge) badge.textContent = "STILL";
 }
@@ -971,14 +1161,18 @@ function playFocusLive() {
   const v = $("stageVideo");
   v.controls = false;
   v.loop = false;
-  setStageStatus("Connecting live stream…");
-  v.src = `/api/v1/cameras/${encodeURIComponent(state.focusCam)}/live.mp4?hd=${state.focusHd ? 1 : 0}&t=${Date.now()}`;
-  v.play().catch(() => {});
+  setStageStatus("");
+  connectLive(v, state.focusCam, state.focusHd, (mode) => {
+    if (state.focusMode === "live") {
+      $("stageBadge").innerHTML = `<span class="pulse"></span><span>LIVE · ${mode}${state.focusHd ? " HD" : ""}</span>`;
+    }
+  });
   renderEvents();
   drawTimeline();
 }
 
 function playClipRange(camId, start, end, eventId = null, label = null) {
+  stopStageVideo();
   state.focusMode = "clip";
   state.activeEventId = eventId;
   state.clipStart = start;
@@ -1001,9 +1195,25 @@ function playClipRange(camId, start, end, eventId = null, label = null) {
 }
 
 const sv = $("stageVideo");
-sv.addEventListener("playing", () => setStageStatus(""));
-sv.addEventListener("canplay", () => setStageStatus(""));
-sv.addEventListener("error", () => setStageStatus("No footage available for this time"));
+sv.addEventListener("playing", () => { sv.classList.add("ready"); setStageStatus(""); });
+sv.addEventListener("canplay", () => { sv.classList.add("ready"); setStageStatus(""); });
+sv.addEventListener("error", () => {
+  if (state.focusMode === "clip") setStageStatus("No footage available for this time");
+});
+
+function toggleFullscreen() {
+  const box = $("stageBox");
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (box.requestFullscreen) box.requestFullscreen().catch(() => {});
+}
+$("fsBtn").addEventListener("click", toggleFullscreen);
+$("stageBox").addEventListener("dblclick", (e) => {
+  if (e.target.closest("button") || e.target.closest(".ptz")) return;
+  toggleFullscreen();
+});
+document.addEventListener("fullscreenchange", () => {
+  $("fsBtn").textContent = document.fullscreenElement ? "Exit Fullscreen" : "Fullscreen";
+});
 
 $("toLiveBtn").addEventListener("click", playFocusLive);
 $("tlLiveBtn").addEventListener("click", playFocusLive);
@@ -1048,36 +1258,60 @@ $("stepFwdBtn").addEventListener("click", () => {
   playClipRange(state.focusCam, next, Math.min(next + 90, Math.floor(Date.now() / 1000)));
 });
 
-// PTZ Hold-to-Turn + Keyboard Arrows
+// PTZ Hold-to-Turn + Immediate Stop + Keyboard Arrows
+function sendPtz(way) {
+  if (!state.focusCam) return;
+  fetch(`/api/v1/cameras/${encodeURIComponent(state.focusCam)}/turn/${way}`, { method: "POST" }).catch(() => {});
+}
 function bindPtz() {
   for (const b of $("ptzPad").querySelectorAll("button[data-way]")) {
     const way = b.dataset.way;
     let timer = 0;
-    const go = () => {
-      if (!state.focusCam) return;
-      fetch(`/api/v1/cameras/${encodeURIComponent(state.focusCam)}/turn/${way}`, { method: "POST" }).catch(() => {});
+    let active = false;
+    const end = () => {
+      if (!active) return;
+      active = false;
+      clearInterval(timer);
+      timer = 0;
+      b.classList.remove("held");
+      sendPtz("stop");
     };
-    const end = () => { clearInterval(timer); timer = 0; };
     b.addEventListener("pointerdown", (e) => {
       e.preventDefault();
+      e.stopPropagation();
       b.setPointerCapture(e.pointerId);
-      go();
+      active = true;
+      b.classList.add("held");
+      sendPtz(way);
       clearInterval(timer);
-      timer = setInterval(go, 320);
+      timer = setInterval(() => sendPtz(way), 380);
     });
     for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ev, end);
   }
+  const keyMap = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+  let heldKey = null;
   window.addEventListener("keydown", (e) => {
     if (!state.focusCam || state.tab !== "cameras") return;
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
-    const map = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
-    if (map[e.key]) {
+    if (keyMap[e.key]) {
       const cam = state.cameras.find((c) => c.id === state.focusCam);
       if (!cam || !cam.turns) return;
       e.preventDefault();
-      fetch(`/api/v1/cameras/${encodeURIComponent(state.focusCam)}/turn/${map[e.key]}`, { method: "POST" }).catch(() => {});
-    } else if (e.key === "Escape") {
+      if (!e.repeat) {
+        heldKey = e.key;
+        sendPtz(keyMap[e.key]);
+      }
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      toggleFullscreen();
+    } else if (e.key === "Escape" && !document.fullscreenElement) {
       closeFocus();
+    }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (heldKey && e.key === heldKey) {
+      heldKey = null;
+      sendPtz("stop");
     }
   });
 }

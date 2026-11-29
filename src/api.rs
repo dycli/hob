@@ -151,6 +151,10 @@ fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
                 "max-age=3600",
             )
         }
+        ("POST", ["cameras", id, "turn", "stop"]) => match cams().and_then(|c| c.stop_now(id)) {
+            Ok(()) => Response::empty(204),
+            Err(f) => failed(f),
+        },
         ("POST", ["cameras", id, "turn", way]) => {
             let Some(way) = Way::parse(way) else {
                 return Response::empty(404);
