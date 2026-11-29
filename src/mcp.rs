@@ -190,7 +190,7 @@ fn tools(app: &App) -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "camera": camera,
-                        "direction": { "type": "string", "enum": ["left", "right", "up", "down"] },
+                        "direction": { "type": "string", "enum": ["left", "right", "up", "down", "stop"] },
                     },
                     "required": ["camera", "direction"],
                 },
@@ -216,13 +216,24 @@ fn read(app: &App, params: &Value) -> Result<Value, (i64, String)> {
         CAMERAS if app.cameras.is_some() => include_str!("ui/cameras.html"),
         _ => return Err((-32002, format!("no resource {uri}"))),
     };
-    // The cards load pictures and video from hob's public address (HOB_PUBLIC).
+    // The cards load pictures and video (and WebRTC/MSE websockets) from hob's
+    // public address (HOB_PUBLIC).
     let domains: Vec<&str> = app.public.as_deref().into_iter().collect();
+    let connect: Vec<String> = app
+        .public
+        .as_deref()
+        .map(|p| {
+            let ws = p
+                .replacen("https://", "wss://", 1)
+                .replacen("http://", "ws://", 1);
+            vec![p.to_owned(), ws]
+        })
+        .unwrap_or_default();
     Ok(json!({ "contents": [{
         "uri": uri,
         "mimeType": MIME,
         "text": html,
-        "_meta": { "ui": { "csp": { "resourceDomains": domains }, "prefersBorder": true } },
+        "_meta": { "ui": { "csp": { "resourceDomains": domains, "connectDomains": connect }, "prefersBorder": true } },
     }]}))
 }
 
@@ -313,15 +324,36 @@ fn call(app: &Arc<App>, params: &Value) -> Value {
                 }),
         },
         "camera_turn" => {
-            let (Some(id), Some(way)) = (
-                arg("camera"),
-                arg("direction").as_deref().and_then(Way::parse),
-            ) else {
-                return failed("Say which camera and which way: left, right, up or down.".into());
+            let Some(id) = arg("camera") else {
+                return failed(
+                    "Say which camera and which way: left, right, up, down or stop.".into(),
+                );
             };
-            nudge(app, &id, way).map(
-                |()| json!({ "content": [{ "type": "text", "text": format!("Turned {id}.") }] }),
-            )
+            match arg("direction").as_deref() {
+                Some("stop") => app
+                    .cameras
+                    .as_ref()
+                    .ok_or_else(|| absent("cameras"))
+                    .and_then(|c| c.stop_now(&id))
+                    .map(|()| {
+                        json!({ "content": [{ "type": "text", "text": format!("Stopped {id}.") }] })
+                    }),
+                Some(dir) => match Way::parse(dir) {
+                    Some(way) => nudge(app, &id, way).map(|()| {
+                        json!({ "content": [{ "type": "text", "text": format!("Turned {id}.") }] })
+                    }),
+                    None => {
+                        return failed(
+                            "Say which camera and which way: left, right, up, down or stop.".into(),
+                        );
+                    }
+                },
+                None => {
+                    return failed(
+                        "Say which camera and which way: left, right, up, down or stop.".into(),
+                    );
+                }
+            }
         }
         other => return failed(format!("There is no tool {other}.")),
     };

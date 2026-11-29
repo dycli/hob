@@ -132,12 +132,126 @@ async function load() {
 const media = (path) => state.base ? state.base + path : null;
 const ARROWS = { left: "M15 5l-7 7 7 7", right: "M9 5l7 7-7 7", up: "M5 15l7-7 7 7", down: "M5 9l7 7 7-7" };
 
+// Low-latency live stream player: WebRTC -> MSE over WebSocket -> live.mp4.
+const livePlayers = new Map();
+function stopLive(v) {
+  const p = livePlayers.get(v);
+  if (p) { livePlayers.delete(v); p.stop(); }
+  v.srcObject = null;
+  v.removeAttribute("src");
+  v.load();
+}
+function connectLive(v, camId) {
+  stopLive(v);
+  const mp4Url = media(`/api/v1/cameras/${encodeURIComponent(camId)}/live.mp4?t=${Date.now()}`);
+  const wsBase = state.base ? state.base.replace(/^http/i, "ws") : null;
+  const wsUrl = wsBase ? `${wsBase}/live/ws?src=${encodeURIComponent(camId + "_sub")}` : null;
+  let stopped = false, ws = null, pc = null, ms = null, sb = null, objUrl = null, timer = 0;
+  const clean = () => {
+    clearTimeout(timer);
+    if (pc) { try { pc.close(); } catch {} pc = null; }
+    if (ws) { try { ws.onclose = ws.onerror = ws.onmessage = null; ws.close(); } catch {} ws = null; }
+    if (objUrl) { URL.revokeObjectURL(objUrl); objUrl = null; }
+    ms = null; sb = null;
+  };
+  livePlayers.set(v, { stop() { stopped = true; clean(); } });
+  const fallbackMp4 = () => {
+    if (stopped || !mp4Url) return;
+    clean();
+    v.srcObject = null;
+    v.src = mp4Url;
+    v.play().catch(() => {});
+  };
+  const startMse = () => {
+    if (stopped || !wsUrl) return fallbackMp4();
+    clean();
+    const MS = window.ManagedMediaSource || window.MediaSource;
+    if (!MS) return fallbackMp4();
+    ms = new MS();
+    objUrl = URL.createObjectURL(ms);
+    v.srcObject = null;
+    v.src = objUrl;
+    const q = [];
+    const flush = () => {
+      if (stopped || !sb || sb.updating || !q.length) return;
+      try { sb.appendBuffer(q.shift()); } catch { q.length = 0; }
+      if (v.buffered.length) {
+        const end = v.buffered.end(v.buffered.length - 1);
+        if (end - v.currentTime > 1.5) v.currentTime = end - 0.2;
+      }
+    };
+    ms.addEventListener("sourceopen", () => {
+      if (stopped) return;
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => {
+        const codecs = ['video/mp4; codecs="avc1.640029"', 'video/mp4; codecs="avc1.42E01E"', 'audio/mp4; codecs="mp4a.40.2"']
+          .filter((c) => MS.isTypeSupported(c)).join(",");
+        ws.send(JSON.stringify({ type: "mse", value: codecs }));
+      };
+      ws.onmessage = (ev) => {
+        if (stopped) return;
+        if (typeof ev.data === "string") {
+          let m; try { m = JSON.parse(ev.data); } catch { return; }
+          if (m.type === "mse" && m.value && !sb) {
+            try { sb = ms.addSourceBuffer(m.value); sb.mode = "segments"; sb.addEventListener("updateend", flush); } catch { fallbackMp4(); }
+          }
+        } else if (sb) {
+          q.push(ev.data);
+          if (q.length > 30) q.splice(0, q.length - 10);
+          flush();
+          if (v.paused) v.play().catch(() => {});
+        }
+      };
+      ws.onerror = fallbackMp4;
+    }, { once: true });
+    timer = setTimeout(() => { if (!stopped && v.readyState < 2) fallbackMp4(); }, 3000);
+  };
+  if (!wsUrl || !window.RTCPeerConnection) return startMse();
+  try {
+    pc = new RTCPeerConnection({ iceServers: [] });
+    const remote = new MediaStream();
+    v.srcObject = remote;
+    pc.ontrack = (ev) => { if (!stopped) { remote.addTrack(ev.track); v.play().catch(() => {}); } };
+    pc.addTransceiver("video", { direction: "recvonly" });
+    pc.addTransceiver("audio", { direction: "recvonly" });
+    ws = new WebSocket(wsUrl);
+    ws.onopen = async () => {
+      if (stopped || !pc) return;
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        ws.send(JSON.stringify({ type: "webrtc/offer", value: offer.sdp }));
+      } catch { startMse(); }
+    };
+    pc.onicecandidate = (ev) => {
+      if (!stopped && ws && ws.readyState === 1 && ev.candidate && ev.candidate.candidate) {
+        ws.send(JSON.stringify({ type: "webrtc/candidate", value: ev.candidate.candidate }));
+      }
+    };
+    ws.onmessage = async (ev) => {
+      if (stopped || !pc || typeof ev.data !== "string") return;
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      try {
+        if (m.type === "webrtc/answer") await pc.setRemoteDescription({ type: "answer", sdp: m.value });
+        else if (m.type === "webrtc/candidate" && m.value) await pc.addIceCandidate({ candidate: m.value, sdpMid: "0" });
+        else if (m.type === "error") startMse();
+      } catch {}
+    };
+    ws.onerror = startMse;
+    pc.oniceconnectionstatechange = () => {
+      if (!stopped && pc && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected")) startMse();
+    };
+    timer = setTimeout(() => { if (!stopped && v.readyState < 2) startMse(); }, 2400);
+  } catch { startMse(); }
+}
+
 // Tiles show a fresh still every ten seconds; a tap plays the live view
 // in its place, a second tap goes back to the still.
 let stills = 0;
 function stopAll() {
   clearInterval(stills);
-  for (const v of document.querySelectorAll("video")) { v.removeAttribute("src"); v.load(); }
+  for (const v of document.querySelectorAll("video")) stopLive(v);
 }
 function draw() {
   stopAll();
@@ -153,16 +267,13 @@ function draw() {
     tile.addEventListener("click", (e) => {
       if (e.target.closest(".pad")) return;
       const playing = tile.querySelector("video");
-      if (playing) { playing.removeAttribute("src"); playing.load(); playing.remove(); tile.querySelector(".live")?.remove(); tile.querySelector(".pad")?.remove(); return; }
-      const u = media(`/api/v1/cameras/${encodeURIComponent(c.id)}/live.mp4?t=${Date.now()}`);
-      if (!u) return;
+      if (playing) { stopLive(playing); playing.remove(); tile.querySelector(".live")?.remove(); tile.querySelector(".pad")?.remove(); return; }
       const v = el("video");
       v.muted = v.autoplay = v.playsInline = true;
-      v.src = u;
       tile.insertBefore(v, img.nextSibling);
       tile.append(el("span", "live", "LIVE"));
       if (c.turns) tile.append(pad(c.id));
-      v.play().catch(() => {});
+      connectLive(v, c.id);
     });
     grid.append(tile);
     tile.still = still;
@@ -172,8 +283,7 @@ function draw() {
   size();
 }
 
-// Arrows that turn a camera while held: each call turns it half a second
-// on the server, so the card repeats it until the finger lifts.
+// Arrows that turn a camera while held and stop immediately on release.
 function pad(id) {
   const box = el("div", "pad");
   for (const [way, d] of Object.entries(ARROWS)) {
@@ -181,10 +291,16 @@ function pad(id) {
     b.dataset.way = way;
     b.setAttribute("aria-label", "Turn " + way);
     b.innerHTML = `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`;
-    let every = 0;
+    let every = 0, active = false;
     const go = () => call("camera_turn", { camera: id, direction: way }).catch(() => {});
-    const end = () => { clearInterval(every); every = 0; };
-    b.addEventListener("pointerdown", (e) => { e.stopPropagation(); b.setPointerCapture(e.pointerId); go(); clearInterval(every); every = setInterval(go, 300); });
+    const end = () => {
+      if (!active) return;
+      active = false;
+      clearInterval(every);
+      every = 0;
+      call("camera_turn", { camera: id, direction: "stop" }).catch(() => {});
+    };
+    b.addEventListener("pointerdown", (e) => { e.stopPropagation(); b.setPointerCapture(e.pointerId); active = true; go(); clearInterval(every); every = setInterval(go, 360); });
     for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(t, end);
     box.append(b);
   }
