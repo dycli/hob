@@ -23,8 +23,9 @@ over [MCP](https://modelcontextprotocol.io). The camera engine stays
 [Immich](https://immich.app); hob is the layer between them and everything
 that wants to show or control them.
 
-- **One binary**, a few megabytes, no database, no runtime to install. Run
-  it from Nix, Docker, systemd or `cargo`.
+- **One binary**, a few megabytes, no database, no runtime to install. Runs on
+  Linux (`x86_64`, `aarch64`) and macOS (Apple Silicon) via Nix, Docker,
+  systemd, or `cargo`.
 - **Nothing house-specific in the code.** Every address, camera, album,
   place and secret comes from configuration.
 - **Agent-ready.** Every function is an MCP tool, and two of them come with
@@ -106,7 +107,7 @@ runtime to carry.
 
 ```nix
 {
-  inputs.hob.url = "github:dycli/hob";
+  inputs.hob.url = "github:getlibri/hob";
 
   outputs = { nixpkgs, hob, ... }: {
     nixosConfigurations.house = nixpkgs.lib.nixosSystem {
@@ -151,7 +152,7 @@ host's to set.
 docker run -d --name hob -p 8970:8970 \
   -e HOB_TZ=Europe/London -e HOB_WEATHER=51.48,-0.01 \
   -v hob-cache:/var/cache/hob \
-  ghcr.io/dycli/hob:latest
+  ghcr.io/getlibri/hob:latest
 ```
 
 The image is a static binary on a distroless base (about 10 MB), running as
