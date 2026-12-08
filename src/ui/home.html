@@ -10,6 +10,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>hob — Home</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <style>
 :root {
   --bg: #0c0e11;
@@ -409,6 +411,227 @@ select.btn { padding-right: 22px; }
   transition: opacity .2s, transform .2s; z-index: 80;
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* ---------- Weather App Tab ---------- */
+.wx-shell { display: flex; flex-direction: column; gap: 14px; }
+.wx-alerts { display: flex; flex-direction: column; gap: 8px; }
+.wx-alert {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 11px 14px; border-radius: var(--radius);
+  background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.36);
+}
+.wx-alert.mod { background: rgba(249, 115, 22, 0.12); border-color: rgba(249, 115, 22, 0.36); }
+.wx-alert-t { font-weight: 600; font-size: 13.5px; color: #fca5a5; }
+.wx-alert.mod .wx-alert-t { color: #fdba74; }
+[data-theme="light"] .wx-alert-t { color: #b91c1c; }
+[data-theme="light"] .wx-alert.mod .wx-alert-t { color: #c2410c; }
+.wx-alert-s { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+
+.wx-top-grid {
+  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; align-items: stretch;
+}
+@media (max-width: 980px) { .wx-top-grid { grid-template-columns: 1fr; } }
+
+.wx-card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; min-width: 0;
+}
+.wx-card-h {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.wx-card-h h2 {
+  margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.06em;
+}
+.wx-sub-meta { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+
+/* Hero */
+.wx-hero-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.wx-hero-left { display: flex; align-items: center; gap: 16px; }
+.wx-hero-ico { width: 64px; height: 64px; flex: none; }
+.wx-hero-temp {
+  font-size: 58px; font-weight: 700; letter-spacing: -0.04em; line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.wx-hero-cond { font-size: 16px; font-weight: 600; margin-top: 2px; }
+.wx-feels-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.wx-feels-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+  background: var(--panel-2); border: 1px solid var(--line-strong);
+  font-variant-numeric: tabular-nums;
+}
+.wx-feels-pill.cold { color: #60a5fa; border-color: rgba(96, 165, 250, 0.35); background: rgba(96, 165, 250, 0.1); }
+.wx-feels-pill.warm { color: #fb923c; border-color: rgba(251, 146, 60, 0.35); background: rgba(251, 146, 60, 0.1); }
+[data-theme="light"] .wx-feels-pill.cold { color: #1d4ed8; }
+[data-theme="light"] .wx-feels-pill.warm { color: #c2410c; }
+.wx-hl-pill { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+.wx-hl-pill b { color: var(--ink); }
+
+.wx-station-chip {
+  display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  padding: 6px 11px; border-radius: 9px; font-size: 12px; text-align: left;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
+  transition: border-color .15s, background .15s;
+}
+.wx-station-chip:hover { border-color: var(--line-strong); background: var(--hover); color: var(--ink); }
+.wx-station-chip b { color: var(--ink); font-family: var(--mono); }
+
+.wx-stat-grid {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px;
+}
+@media (max-width: 1180px) { .wx-stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .wx-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.wx-stat {
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px;
+  padding: 9px 11px; display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.wx-stat-k { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.wx-stat-v { font-size: 15.5px; font-weight: 600; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 5px; }
+.wx-stat-s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sun-track { height: 4px; border-radius: 99px; background: var(--line-strong); margin-top: 5px; position: relative; overflow: visible; }
+.sun-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+.sun-dot { position: absolute; top: 50%; width: 8px; height: 8px; border-radius: 50%; background: #fbbf24; box-shadow: 0 0 0 2px var(--panel-2); transform: translate(-50%, -50%); }
+
+/* MinuteCast */
+.mc-headline { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.mc-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.chart-wrap {
+  position: relative; width: 100%; user-select: none; touch-action: pan-y;
+}
+.chart-wrap canvas { width: 100%; height: 100%; display: block; }
+.chart-tip {
+  position: absolute; top: 6px; pointer-events: none; display: none; z-index: 8;
+  padding: 7px 10px; border-radius: 9px; min-width: 155px;
+  background: color-mix(in srgb, var(--panel-2) 94%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line-strong); box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+  font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums;
+}
+.chart-tip b { color: var(--ink); }
+.chart-tip .t-row { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); }
+.chart-tip .t-row strong { color: var(--ink); font-weight: 600; }
+
+/* Hourly controls */
+.wx-ctrl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wx-legend { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+.wx-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.lg-line { width: 16px; height: 2.5px; border-radius: 2px; display: inline-block; }
+.lg-dash { width: 16px; height: 0; border-top: 2px dashed #93c5fd; display: inline-block; }
+.lg-bar { width: 8px; height: 10px; border-radius: 2px; display: inline-block; }
+
+/* Radar + Stations Map */
+.wx-map-grid {
+  display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.95fr); gap: 14px; align-items: stretch;
+}
+@media (max-width: 1040px) { .wx-map-grid { grid-template-columns: 1fr; } }
+.radar-box {
+  position: relative; height: 430px; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--line); background: var(--panel-2);
+}
+@media (max-width: 640px) { .radar-box { height: 340px; } }
+#wxMap { width: 100%; height: 100%; background: var(--panel-2); }
+.leaflet-container { font-family: var(--sans); background: var(--panel-2); }
+.leaflet-popup-content-wrapper, .leaflet-popup-tip {
+  background: var(--panel) !important; color: var(--ink) !important;
+  border: 1px solid var(--line-strong); box-shadow: 0 8px 24px rgba(0,0,0,0.4) !important;
+}
+.leaflet-popup-content { margin: 10px 12px !important; font-size: 12.5px; line-height: 1.45; }
+.leaflet-control-attribution {
+  background: color-mix(in srgb, var(--bg) 72%, transparent) !important;
+  color: var(--muted) !important; font-size: 10px !important;
+}
+.leaflet-control-attribution a { color: var(--muted) !important; }
+
+.radar-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line);
+}
+.radar-slider { flex: 1; min-width: 120px; accent-color: var(--accent); cursor: pointer; }
+.radar-ts { font-family: var(--mono); font-size: 12px; font-weight: 600; min-width: 78px; text-align: right; font-variant-numeric: tabular-nums; }
+.dbz-scale { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.dbz-bar {
+  width: 96px; height: 7px; border-radius: 99px;
+  background: linear-gradient(90deg, #38bdf8 0%, #22c55e 30%, #eab308 55%, #f97316 75%, #ef4444 90%, #d946ef 100%);
+}
+
+/* Custom Map Markers */
+.mk-pin {
+  display: flex; align-items: center; gap: 4px; white-space: nowrap;
+  padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  font-family: var(--mono); border: 1.5px solid rgba(255,255,255,0.85);
+  box-shadow: 0 2px 10px rgba(0,0,0,0.45); transform: translate(-50%, -50%);
+}
+.mk-home { background: #2563eb; color: #fff; }
+.mk-stn-best { background: #10b981; color: #052e16; }
+.mk-stn { background: #1e293b; color: #e2e8f0; border-color: rgba(148,163,184,0.65); }
+.mk-grid { background: #7c3aed; color: #fff; }
+.mk-radar { background: #f59e0b; color: #1c1917; }
+
+/* Station list panel */
+.stn-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 490px; }
+.stn-item {
+  width: 100%; text-align: left; padding: 10px 12px; border-radius: 9px;
+  background: var(--panel-2); border: 1px solid var(--line);
+  transition: border-color .15s, background .15s;
+}
+.stn-item:hover { border-color: var(--line-strong); background: var(--hover); }
+.stn-item.primary { border-color: rgba(16, 185, 129, 0.42); background: rgba(16, 185, 129, 0.07); }
+.stn-item.grid-src { border-color: rgba(139, 92, 246, 0.38); background: rgba(139, 92, 246, 0.07); }
+.stn-item.radar-src { border-color: rgba(245, 158, 11, 0.38); background: rgba(245, 158, 11, 0.07); }
+.stn-row1 { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stn-id { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; }
+.stn-tag {
+  font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  padding: 2px 6px; border-radius: 999px; background: var(--panel); color: var(--muted);
+  border: 1px solid var(--line);
+}
+.stn-tag.live { background: rgba(16, 185, 129, 0.16); color: #34d399; border-color: rgba(16, 185, 129, 0.35); }
+.stn-tag.grid { background: rgba(139, 92, 246, 0.16); color: #c4b5fd; border-color: rgba(139, 92, 246, 0.35); }
+.stn-tag.radar { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border-color: rgba(245, 158, 11, 0.35); }
+[data-theme="light"] .stn-tag.live { color: #047857; }
+[data-theme="light"] .stn-tag.grid { color: #6d28d9; }
+[data-theme="light"] .stn-tag.radar { color: #b45309; }
+.stn-dist { font-family: var(--mono); font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.stn-name { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.stn-obs { font-family: var(--mono); font-size: 12px; color: var(--ink); margin-top: 5px; display: flex; gap: 10px; flex-wrap: wrap; }
+.stn-obs span { color: var(--muted); }
+
+/* Daily & Far-Out List */
+.day-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.day-row {
+  border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line);
+  overflow: hidden; transition: border-color .15s;
+}
+.day-row:hover { border-color: var(--line-strong); }
+.day-main {
+  width: 100%; display: grid;
+  grid-template-columns: 110px 30px minmax(90px, 1fr) 74px 40px minmax(110px, 1.5fr) 40px;
+  align-items: center; gap: 10px; padding: 9px 12px; text-align: left;
+}
+@media (max-width: 720px) {
+  .day-main { grid-template-columns: 76px 26px 56px 34px 1fr 34px; gap: 6px; padding: 8px 10px; }
+  .day-cond { display: none; }
+}
+.day-name { font-weight: 600; font-size: 13px; white-space: nowrap; }
+.day-name small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+.day-cond { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.day-rain { font-family: var(--mono); font-size: 11.5px; color: #38bdf8; text-align: right; white-space: nowrap; }
+.day-rain.dry { color: var(--dim); }
+.day-lo { font-family: var(--mono); font-size: 12.5px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.day-hi { font-family: var(--mono); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.day-bar-track {
+  position: relative; height: 7px; border-radius: 99px; background: var(--line-strong); overflow: hidden;
+}
+.day-bar-fill { position: absolute; top: 0; bottom: 0; border-radius: 99px; }
+.day-detail {
+  display: none; padding: 8px 12px 11px; border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 55%, var(--panel-2));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; font-size: 12px;
+}
+.day-row.open .day-detail { display: grid; }
+.day-d-k { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.day-d-v { font-family: var(--mono); font-size: 12.5px; font-weight: 600; margin-top: 1px; }
 </style>
 </head>
 <body>
@@ -429,6 +652,7 @@ select.btn { padding-right: 22px; }
   <div class="nav-right">
     <div class="seg" role="tablist">
       <button class="on" data-tab="cameras" role="tab">Cameras</button>
+      <button data-tab="weather" role="tab">Weather</button>
       <button data-tab="house" role="tab">House</button>
     </div>
     <button class="icon-btn" id="themeBtn" title="Toggle theme">☀</button>
@@ -532,6 +756,130 @@ select.btn { padding-right: 22px; }
   </div>
 </main>
 
+<main class="view" id="view-weather">
+  <div class="wx-shell">
+    <div class="wx-alerts" id="wxAlerts"></div>
+
+    <!-- Row 1: Current Hero + MinuteCast -->
+    <div class="wx-top-grid">
+      <section class="wx-card" id="wxHeroCard">
+        <div class="wx-card-h">
+          <h2 id="wxLocTitle">Current Weather</h2>
+          <div class="wx-ctrl-row">
+            <span class="wx-sub-meta" id="wxUpdated">—</span>
+            <button class="btn sm" id="wxRefreshBtn">Refresh</button>
+          </div>
+        </div>
+        <div id="wxHeroBody"><p class="empty">Loading forecast…</p></div>
+      </section>
+
+      <section class="wx-card">
+        <div class="wx-card-h">
+          <h2>MinuteCast · Next 3 Hours</h2>
+          <span class="wx-sub-meta" id="mcSource">15-min high-res</span>
+        </div>
+        <div>
+          <div class="mc-headline" id="mcHeadline">Loading MinuteCast…</div>
+          <div class="mc-sub" id="mcSub"></div>
+        </div>
+        <div class="chart-wrap" id="mcWrap" style="height:152px">
+          <canvas id="mcCanvas"></canvas>
+          <div class="chart-tip" id="mcTip"></div>
+        </div>
+        <div class="wx-legend">
+          <span><i class="lg-bar" style="background:#38bdf8"></i>Precip rate (in/hr)</span>
+          <span><i class="lg-line" style="background:#f59e0b"></i>Temp</span>
+          <span><i class="lg-dash"></i>Real Feel</span>
+        </div>
+      </section>
+    </div>
+
+    <!-- Row 2: Hourly Interactive Curves -->
+    <section class="wx-card">
+      <div class="wx-card-h">
+        <h2>Hourly Forecast</h2>
+        <div class="wx-ctrl-row">
+          <div class="seg" id="hrMetricSeg">
+            <button class="on" data-m="temp">Temp &amp; Real Feel</button>
+            <button data-m="precip">Precip</button>
+            <button data-m="wind">Wind</button>
+            <button data-m="hum">Humidity</button>
+            <button data-m="uv">UV &amp; Clouds</button>
+          </div>
+          <div class="seg" id="hrSpanSeg">
+            <button data-s="24">24h</button>
+            <button class="on" data-s="48">48h</button>
+            <button data-s="72">72h</button>
+          </div>
+        </div>
+      </div>
+      <div class="chart-wrap" id="hrWrap" style="height:245px">
+        <canvas id="hrCanvas"></canvas>
+        <div class="chart-tip" id="hrTip"></div>
+      </div>
+      <div class="wx-legend" id="hrLegend"></div>
+    </section>
+
+    <!-- Row 3: Live Radar + Weather Stations Map -->
+    <section class="wx-card" id="wxMapSection">
+      <div class="wx-card-h">
+        <h2>Live Radar &amp; Weather Stations</h2>
+        <div class="wx-ctrl-row">
+          <div class="seg" id="radarSrcSeg">
+            <button class="on" data-rsrc="nexrad">NEXRAD 5m</button>
+            <button data-rsrc="rainviewer">RainViewer 2h</button>
+          </div>
+          <button class="btn sm" id="mapCenterHome">Home</button>
+          <button class="btn sm" id="mapFitStations">All Stations</button>
+          <button class="btn sm" id="mapShowRadar">Radar Dish</button>
+        </div>
+      </div>
+      <div class="wx-map-grid">
+        <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
+          <div class="radar-box"><div id="wxMap"></div></div>
+          <div class="radar-bar">
+            <button class="btn sm" id="radarPlayBtn">▶ Play</button>
+            <input type="range" class="radar-slider" id="radarSlider" min="0" max="10" value="10">
+            <span class="radar-ts" id="radarTs">Live</span>
+            <div class="dbz-scale">
+              <span>Light</span><span class="dbz-bar"></span><span>Heavy</span>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;min-width:0">
+          <div class="wx-sub-meta" id="stnSummary">Sources &amp; nearest stations</div>
+          <div class="stn-list" id="stnList"><p class="empty">Loading station metadata…</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Row 4: Daily (7-Day) & Far-Out (16-Day) -->
+    <section class="wx-card">
+      <div class="wx-card-h">
+        <h2>Daily &amp; Far-Out Outlook</h2>
+        <div class="wx-ctrl-row">
+          <button class="btn sm on" id="dayFeelsToggle">Real Feel Lines</button>
+          <div class="seg" id="daySpanSeg">
+            <button class="on" data-d="7">7-Day</button>
+            <button data-d="16">16-Day Far Out</button>
+          </div>
+        </div>
+      </div>
+      <div class="chart-wrap" id="dayWrap" style="height:210px">
+        <canvas id="dayCanvas"></canvas>
+        <div class="chart-tip" id="dayTip"></div>
+      </div>
+      <div class="wx-legend">
+        <span><i class="lg-line" style="background:#fb923c"></i>Daily High</span>
+        <span><i class="lg-line" style="background:#38bdf8"></i>Daily Low</span>
+        <span><i class="lg-dash"></i>Real Feel High / Low</span>
+        <span><i class="lg-bar" style="background:rgba(56,189,248,0.5)"></i>Total Precip (in)</span>
+      </div>
+      <div class="day-list" id="dayList"></div>
+    </section>
+  </div>
+</main>
+
 <main class="view" id="view-house">
   <div class="house-grid">
     <section class="card c-air">
@@ -602,6 +950,12 @@ const state = {
   tlSegments: [],
   tlEvents: [],
   tlWindow: { after: 0, before: 0 },
+  wx: null,
+  wxHrMetric: "temp",
+  wxHrSpan: 48,
+  wxDaySpan: 7,
+  wxDayFeels: true,
+  wxRadarSrc: "nexrad",
 };
 
 let toastTimer = 0;
@@ -625,6 +979,10 @@ function applyTheme() {
   $("themeBtn").textContent = state.theme === "dark" ? "☀" : "☾";
   localStorage.setItem("hob_theme", state.theme);
   drawTimeline();
+  if (state.tab === "weather" && state.wx) {
+    renderWxCharts();
+    syncWxMapTheme();
+  }
 }
 
 function tickClock() {
@@ -648,14 +1006,23 @@ function relTime(sec) {
 }
 
 // ---------- Tabs ----------
-function setTab(tab) {
+function setTab(tab, pushHash = true) {
+  if (!["cameras", "weather", "house"].includes(tab)) tab = "cameras";
   state.tab = tab;
-  document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  document.querySelectorAll(".topbar .seg button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
   document.querySelectorAll("main.view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
+  if (pushHash && location.hash !== `#${tab}`) {
+    history.replaceState(null, "", `#${tab}`);
+  }
   if (tab === "house") loadHouse();
+  if (tab === "weather") loadWeatherView();
 }
-document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
-$("pillWx").addEventListener("click", () => setTab("house"));
+document.querySelectorAll(".topbar .seg button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+window.addEventListener("hashchange", () => {
+  const h = location.hash.slice(1);
+  if (["cameras", "weather", "house"].includes(h) && h !== state.tab) setTab(h, false);
+});
+$("pillWx").addEventListener("click", () => setTab("weather"));
 $("pillAir").addEventListener("click", () => setTab("house"));
 $("pillCal").addEventListener("click", () => setTab("house"));
 
@@ -744,15 +1111,18 @@ async function loadHouse() {
 
   try {
     const w = await api("/api/v1/weather");
+    state.wx = w;
     const today = w.days && w.days[0];
-    if (today) $("wxSun").textContent = `Sunrise ${today.sunrise.slice(11,16)} · Sunset ${today.sunset.slice(11,16)}`;
+    if (today) $("wxSun").innerHTML = `Sunrise ${today.sunrise.slice(11,16)} · Sunset ${today.sunset.slice(11,16)} &nbsp;<button class="btn sm" id="openFullWxBtn">Full Weather &amp; Radar →</button>`;
+    const fullBtn = $("openFullWxBtn");
+    if (fullBtn) fullBtn.addEventListener("click", () => setTab("weather"));
     const hrs = (w.hours || []).slice(0, 18).map((h) => `
       <div class="wx-h">
         <div class="t">${new Date(h.time).toLocaleTimeString([], { hour: "numeric" })}</div>
         <div class="v">${Math.round(h.temp)}°</div>
         <div class="r">${h.rain != null ? `${h.rain}%` : "—"}</div>
       </div>`).join("");
-    const days = (w.days || []).map((d) => {
+    const days = (w.days || []).slice(0, 7).map((d) => {
       const dt = new Date(d.date + "T12:00:00");
       return `
         <div class="wx-d">
@@ -1558,9 +1928,1203 @@ $("refreshBtn").addEventListener("click", () => {
   toast("Refreshed");
 });
 
+// ---------- Dedicated Weather App (Radar, MinuteCast, Hourly, Daily & Far-Out, Stations) ----------
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function compassDir(deg) {
+  if (deg == null || isNaN(deg)) return "";
+  const dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+  return dirs[Math.round(((deg % 360) + 360) % 360 / 22.5) % 16];
+}
+
+function tempColor(f) {
+  const stops = [
+    [10, [167, 139, 250]],
+    [28, [56, 189, 248]],
+    [45, [96, 165, 250]],
+    [60, [45, 212, 191]],
+    [72, [74, 222, 128]],
+    [82, [250, 204, 21]],
+    [92, [251, 146, 60]],
+    [104, [239, 68, 68]],
+  ];
+  if (f <= stops[0][0]) return `rgb(${stops[0][1].join(",")})`;
+  for (let i = 1; i < stops.length; i++) {
+    const [t0, c0] = stops[i - 1], [t1, c1] = stops[i];
+    if (f <= t1) {
+      const k = (f - t0) / (t1 - t0);
+      const r = Math.round(c0[0] + (c1[0] - c0[0]) * k);
+      const g = Math.round(c0[1] + (c1[1] - c0[1]) * k);
+      const b = Math.round(c0[2] + (c1[2] - c0[2]) * k);
+      return `rgb(${r},${g},${b})`;
+    }
+  }
+  return `rgb(${stops[stops.length - 1][1].join(",")})`;
+}
+
+function wxSvgIcon(code, isDay = true, size = 28) {
+  const sun = `<circle cx="12" cy="12" r="4.5" fill="#fbbf24"/><g stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round"><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/></g>`;
+  const moon = `<path d="M17.5 14.8A6.5 6.5 0 0 1 9.2 6.5a6.5 6.5 0 1 0 8.3 8.3Z" fill="#cbd5e1"/>`;
+  const cloud = `<path d="M6.8 18h10.8a3.6 3.6 0 0 0 .4-7.2A5.2 5.2 0 0 0 7.9 9.5 4.2 4.2 0 0 0 6.8 18Z" fill="#94a3b8"/>`;
+  const cloudLt = `<path d="M6.8 18h10.8a3.6 3.6 0 0 0 .4-7.2A5.2 5.2 0 0 0 7.9 9.5 4.2 4.2 0 0 0 6.8 18Z" fill="#cbd5e1"/>`;
+  let body = isDay ? sun : moon;
+  if (code === 1 || code === 2) {
+    body = (isDay
+      ? `<circle cx="9.2" cy="9.2" r="3.4" fill="#fbbf24"/>`
+      : `<path d="M12.5 10.6A4.4 4.4 0 0 1 7.4 5.5a4.4 4.4 0 1 0 5.1 5.1Z" fill="#cbd5e1"/>`)
+      + `<path d="M7.5 18.2h9.8a3.3 3.3 0 0 0 .3-6.6 4.7 4.7 0 0 0-9-1.1 3.8 3.8 0 0 0-1.1 7.7Z" fill="#cbd5e1"/>`;
+  } else if (code === 3) {
+    body = cloud;
+  } else if (code === 45 || code === 48) {
+    body = `<path d="M6 12.5h12a2.8 2.8 0 0 0 .3-5.6 4.3 4.3 0 0 0-8.2-1 3.4 3.4 0 0 0-4.1 6.6Z" fill="#94a3b8"/><g stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 16h15M6.5 19.5h11"/></g>`;
+  } else if ([51, 53, 55, 61, 63, 65, 66, 67, 80, 81, 82].includes(code)) {
+    body = `<path d="M6.5 14.5h11a3.3 3.3 0 0 0 .3-6.6 4.8 4.8 0 0 0-9.2-1.1 3.9 3.9 0 0 0-2.1 7.7Z" fill="#94a3b8"/><g stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round"><path d="M8.5 17l-1 3M12.5 17l-1 3M16.5 17l-1 3"/></g>`;
+  } else if ([71, 73, 75, 77, 85, 86].includes(code)) {
+    body = `<path d="M6.5 14.5h11a3.3 3.3 0 0 0 .3-6.6 4.8 4.8 0 0 0-9.2-1.1 3.9 3.9 0 0 0-2.1 7.7Z" fill="#cbd5e1"/><g fill="#e0f2fe"><circle cx="8.5" cy="18.2" r="1.2"/><circle cx="12.5" cy="19.4" r="1.2"/><circle cx="16.5" cy="18.2" r="1.2"/></g>`;
+  } else if ([95, 96, 99].includes(code)) {
+    body = `<path d="M6.5 14h11a3.3 3.3 0 0 0 .3-6.6 4.8 4.8 0 0 0-9.2-1.1 3.9 3.9 0 0 0-2.1 7.7Z" fill="#64748b"/><path d="M13 13.5l-2.6 4.3h2.4l-1.2 3.7 4-5.2h-2.5l1.2-2.8Z" fill="#facc15"/>`;
+  } else if (code !== 0) {
+    body = cloudLt;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+}
+
+function fmtShortClock(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d)) return iso.slice(11, 16);
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function fmtHourLbl(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return iso.slice(11, 13);
+  const h = d.getHours();
+  if (h === 0) return d.toLocaleDateString([], { weekday: "short" });
+  return h === 12 ? "12p" : h < 12 ? `${h}a` : `${h - 12}p`;
+}
+
+function drawSmoothPath(ctx, pts) {
+  if (pts.length < 2) return;
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2[0], p2[1]);
+  }
+}
+
+function makeThermalGradient(ctx, minT, maxT, yTop, yBot) {
+  const g = ctx.createLinearGradient(0, yTop, 0, yBot);
+  const steps = 6;
+  for (let i = 0; i <= steps; i++) {
+    const frac = i / steps;
+    const t = maxT - frac * (maxT - minT);
+    g.addColorStop(frac, tempColor(t));
+  }
+  return g;
+}
+
+function setupCanvas(wrap, canvas) {
+  const rect = wrap.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  return { ctx, W: rect.width, H: rect.height };
+}
+
+function uvLabel(u) {
+  if (u < 3) return "Low";
+  if (u < 6) return "Moderate";
+  if (u < 8) return "High";
+  if (u < 11) return "Very High";
+  return "Extreme";
+}
+
+function renderWxAlerts(w) {
+  const box = $("wxAlerts");
+  box.replaceChildren();
+  for (const a of w.alerts || []) {
+    const sev = (a.severity || "").toLowerCase();
+    const div = el("div", `wx-alert${sev === "severe" || sev === "extreme" ? "" : " mod"}`);
+    const left = el("div");
+    left.append(
+      el("div", "wx-alert-t", `${a.event} · ${a.severity}`),
+      el("div", "wx-alert-s", a.headline + (a.ends ? ` · Until ${fmtShortClock(a.ends)}` : ""))
+    );
+    div.append(left);
+    box.append(div);
+  }
+}
+
+function renderWxHero(w) {
+  const st = w.stations;
+  const locName = st && st.city ? `${st.city}${st.state ? ", " + st.state : ""}` : `${w.location.lat.toFixed(2)}, ${w.location.lon.toFixed(2)}`;
+  $("wxLocTitle").textContent = locName;
+  $("wxUpdated").textContent = w.now.observed_at ? `Updated ${fmtShortClock(w.now.observed_at)}` : "Live";
+
+  const today = (w.days && w.days[0]) || null;
+  const diff = Math.round(w.now.feels - w.now.temp);
+  const feelsCls = diff <= -3 ? "cold" : diff >= 3 ? "warm" : "";
+  const feelsHint = diff <= -3 ? ` (${diff}° wind chill)` : diff >= 3 ? ` (+${diff}° heat index)` : "";
+
+  const closest = st && st.nearest && st.nearest.length ? st.nearest[0] : null;
+  let stationChip = "";
+  if (closest) {
+    const obsBits = [];
+    if (closest.temp_f != null) obsBits.push(`${Math.round(closest.temp_f)}°F`);
+    if (closest.wind_mph != null) obsBits.push(`${Math.round(closest.wind_mph)} mph ${compassDir(closest.wind_from)}`);
+    if (closest.observed_at) obsBits.push(fmtShortClock(closest.observed_at));
+    stationChip = `
+      <button class="wx-station-chip" id="heroStnJump">
+        <span class="dot ok"></span>
+        <span>Closest station <b>${esc(closest.id)}</b> (${closest.distance_mi.toFixed(1)} mi · ${esc(closest.name.split(",")[0])})${obsBits.length ? " — Live " + esc(obsBits.join(" · ")) : ""}</span>
+      </button>`;
+  } else {
+    stationChip = `
+      <button class="wx-station-chip" id="heroStnJump">
+        <span class="dot ok"></span>
+        <span>Forecast grid <b>${w.location.grid_lat.toFixed(3)}, ${w.location.grid_lon.toFixed(3)}</b> (${w.location.grid_distance_mi.toFixed(1)} mi away)</span>
+      </button>`;
+  }
+
+  // Sun arc progress
+  let sunHtml = `<div class="wx-stat-v">—</div><div class="wx-stat-s">No sun data</div>`;
+  if (today && today.sunrise && today.sunset) {
+    const sr = new Date(today.sunrise).getTime();
+    const ss = new Date(today.sunset).getTime();
+    const nowMs = Date.now();
+    const pct = Math.max(0, Math.min(100, ((nowMs - sr) / Math.max(1, ss - sr)) * 100));
+    const dlMin = Math.round((ss - sr) / 60000);
+    const dlTxt = `${Math.floor(dlMin / 60)}h ${dlMin % 60}m daylight`;
+    sunHtml = `
+      <div class="wx-stat-v" style="font-size:13px">${fmtShortClock(today.sunrise)} – ${fmtShortClock(today.sunset)}</div>
+      <div class="sun-track"><div class="sun-fill" style="width:${pct.toFixed(1)}%"></div><div class="sun-dot" style="left:${pct.toFixed(1)}%"></div></div>
+      <div class="wx-stat-s" style="margin-top:4px">${dlTxt}</div>`;
+  }
+
+  const arrowDeg = ((w.now.from || 0) + 180) % 360;
+  const press = w.now.pressure_inhg != null ? `${w.now.pressure_inhg.toFixed(2)} inHg` : "—";
+  const vis = w.now.visibility_mi != null ? `${w.now.visibility_mi.toFixed(1)} mi` : "—";
+  const clouds = w.now.cloud_cover != null ? `${Math.round(w.now.cloud_cover)}% clouds` : "";
+
+  $("wxHeroBody").innerHTML = `
+    <div class="wx-hero-top">
+      <div class="wx-hero-left">
+        <div class="wx-hero-ico">${wxSvgIcon(w.now.code, w.now.day, 64)}</div>
+        <div>
+          <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
+            <span class="wx-hero-temp" style="color:${tempColor(w.now.temp)}">${Math.round(w.now.temp)}°</span>
+            <div>
+              <div class="wx-hero-cond">${esc(WMO[w.now.code] || "Conditions")}</div>
+              <div class="wx-feels-row">
+                <span class="wx-feels-pill ${feelsCls}">Real Feel ${Math.round(w.now.feels)}°${feelsHint}</span>
+                ${today ? `<span class="wx-hl-pill">H <b>${Math.round(today.high)}°</b> · L <b>${Math.round(today.low)}°</b></span>` : ""}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    ${stationChip}
+    <div class="wx-stat-grid">
+      <div class="wx-stat">
+        <div class="wx-stat-k">Wind</div>
+        <div class="wx-stat-v"><span style="display:inline-block;transform:rotate(${arrowDeg}deg);font-size:13px">↑</span> ${Math.round(w.now.wind)} mph ${compassDir(w.now.from)}</div>
+        <div class="wx-stat-s">Gusts ${Math.round(w.now.gust)} mph</div>
+      </div>
+      <div class="wx-stat">
+        <div class="wx-stat-k">Humidity</div>
+        <div class="wx-stat-v">${Math.round(w.now.humidity)}%</div>
+        <div class="wx-stat-s">Dew point ${Math.round(w.now.dew)}°F</div>
+      </div>
+      <div class="wx-stat">
+        <div class="wx-stat-k">UV Index</div>
+        <div class="wx-stat-v">${w.now.uv.toFixed(1)}</div>
+        <div class="wx-stat-s">${uvLabel(w.now.uv)}${today && today.uv != null ? ` · Peak ${today.uv.toFixed(0)}` : ""}</div>
+      </div>
+      <div class="wx-stat">
+        <div class="wx-stat-k">Pressure</div>
+        <div class="wx-stat-v">${press}</div>
+        <div class="wx-stat-s">${clouds || "Surface"}</div>
+      </div>
+      <div class="wx-stat">
+        <div class="wx-stat-k">Visibility</div>
+        <div class="wx-stat-v">${vis}</div>
+        <div class="wx-stat-s">${w.now.precip_in > 0 ? `${w.now.precip_in.toFixed(2)} in/hr now` : "Clear air"}</div>
+      </div>
+      <div class="wx-stat">
+        <div class="wx-stat-k">Daylight</div>
+        ${sunHtml}
+      </div>
+    </div>`;
+
+  const jump = $("heroStnJump");
+  if (jump) jump.addEventListener("click", () => $("wxMapSection").scrollIntoView({ behavior: "smooth", block: "start" }));
+}
+
+// ---- MinuteCast (Next 3h, 15-min intervals) ----
+function summarizeMinuteCast(w) {
+  const pts = w.minutely || [];
+  const srcParts = [`HRRR 3km grid (${w.location.grid_distance_mi.toFixed(1)} mi)`];
+  if (w.stations && w.stations.radar) srcParts.push(`Radar ${w.stations.radar.id}`);
+  $("mcSource").textContent = srcParts.join(" · ");
+
+  if (!pts.length) {
+    $("mcHeadline").textContent = "MinuteCast unavailable";
+    $("mcSub").textContent = "";
+    return;
+  }
+  const wetIdx = pts.findIndex((p) => p.precip_in >= 0.004 || p.snow_in >= 0.02);
+  const totalIn = pts.reduce((a, p) => a + p.precip_in, 0);
+  const totalSnow = pts.reduce((a, p) => a + p.snow_in, 0);
+  const peakRate = Math.max(...pts.map((p) => p.precip_in * 4)); // 15m -> in/hr
+  const kind = totalSnow > 0.04 ? (totalIn > totalSnow * 0.2 ? "Wintry mix" : "Snow") : "Rain";
+  const intensity = peakRate >= 0.3 ? "Heavy" : peakRate >= 0.1 ? "Moderate" : "Light";
+
+  if (wetIdx === -1) {
+    const t0 = Math.round(pts[0].temp), tEnd = Math.round(pts[pts.length - 1].temp);
+    const trend = tEnd > t0 + 1 ? `warming toward ${tEnd}°` : tEnd < t0 - 1 ? `cooling toward ${tEnd}°` : `holding near ${t0}°`;
+    $("mcHeadline").textContent = "No precipitation expected for the next 3 hours";
+    $("mcSub").textContent = `Temp ${trend} · Real Feel ${Math.round(pts[0].feels)}° → ${Math.round(pts[pts.length - 1].feels)}°`;
+  } else if (wetIdx === 0) {
+    const dryIdx = pts.findIndex((p, i) => i > 0 && p.precip_in < 0.004 && p.snow_in < 0.02);
+    $("mcHeadline").textContent = dryIdx > 0
+      ? `${intensity} ${kind.toLowerCase()} tapering around ${fmtShortClock(pts[dryIdx].time)}`
+      : `${intensity} ${kind.toLowerCase()} continuing over the next 3 hours`;
+    $("mcSub").textContent = `Peak ~${peakRate.toFixed(2)} in/hr · Est. ${totalIn.toFixed(2)}" liquid${totalSnow > 0.04 ? ` (${totalSnow.toFixed(1)}" snow)` : ""} over 3h`;
+  } else {
+    const mins = wetIdx * 15;
+    $("mcHeadline").textContent = `${intensity} ${kind.toLowerCase()} starting in ~${mins} min (${fmtShortClock(pts[wetIdx].time)})`;
+    $("mcSub").textContent = `Peak ~${peakRate.toFixed(2)} in/hr · Est. ${totalIn.toFixed(2)}" total over next 3h`;
+  }
+}
+
+function drawMinuteCast(hoverIdx = null) {
+  const w = state.wx;
+  if (!w || !w.minutely || !w.minutely.length) return;
+  const setup = setupCanvas($("mcWrap"), $("mcCanvas"));
+  if (!setup) return;
+  const { ctx, W, H } = setup;
+  const pts = w.minutely;
+  const n = pts.length;
+  const pad = { l: 34, r: 16, t: 16, b: 24 };
+  const cw = W - pad.l - pad.r;
+  const ch = H - pad.t - pad.b;
+  const dark = state.theme === "dark";
+  const gridCol = dark ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.08)";
+  const txtCol = dark ? "#8b94a3" : "#5b6370";
+
+  // Precip rate (in/hr = 4 * 15min inches)
+  const rates = pts.map((p) => p.precip_in * 4);
+  const maxRate = Math.max(0.25, ...rates) * 1.18;
+
+  // Grid guides for Light (0.08) / Mod (0.20)
+  ctx.strokeStyle = gridCol;
+  ctx.lineWidth = 1;
+  ctx.fillStyle = txtCol;
+  ctx.font = "10.5px ui-monospace, monospace";
+  ctx.textAlign = "right";
+  for (const rVal of [0.05, 0.15, 0.30]) {
+    if (rVal > maxRate * 0.95) continue;
+    const y = pad.t + ch - (rVal / maxRate) * ch;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+    ctx.fillText(rVal.toFixed(2), pad.l - 5, y + 3.5);
+  }
+  // Baseline
+  ctx.beginPath(); ctx.moveTo(pad.l, pad.t + ch); ctx.lineTo(W - pad.r, pad.t + ch); ctx.stroke();
+
+  const xAt = (i) => pad.l + (n === 1 ? cw / 2 : (i / (n - 1)) * cw);
+  const barW = Math.max(8, Math.min(26, (cw / n) * 0.62));
+
+  // Precip bars
+  for (let i = 0; i < n; i++) {
+    const r = rates[i];
+    if (r <= 0.001) continue;
+    const bh = Math.max(3, (r / maxRate) * ch);
+    const x = xAt(i) - barW / 2;
+    const y = pad.t + ch - bh;
+    const isSnow = pts[i].snow_in > 0.01 && pts[i].rain_in < 0.005;
+    ctx.fillStyle = isSnow ? "rgba(186, 230, 253, 0.78)" : r >= 0.25 ? "rgba(99, 102, 241, 0.85)" : "rgba(56, 189, 248, 0.75)";
+    ctx.beginPath();
+    ctx.roundRect(x, y, barW, bh, [4, 4, 0, 0]);
+    ctx.fill();
+  }
+
+  // Subtle Temp & Real Feel lines across the 3 hours
+  const allT = pts.flatMap((p) => [p.temp, p.feels]);
+  const loT = Math.min(...allT) - 3;
+  const hiT = Math.max(...allT) + 3;
+  const yT = (v) => pad.t + ch * 0.08 + (1 - (v - loT) / Math.max(1, hiT - loT)) * (ch * 0.76);
+
+  const tCoords = pts.map((p, i) => [xAt(i), yT(p.temp)]);
+  const fCoords = pts.map((p, i) => [xAt(i), yT(p.feels)]);
+
+  // Real Feel dashed line
+  ctx.save();
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = dark ? "rgba(147, 197, 253, 0.7)" : "rgba(37, 99, 235, 0.65)";
+  ctx.lineWidth = 1.6;
+  ctx.beginPath(); drawSmoothPath(ctx, fCoords); ctx.stroke();
+  ctx.restore();
+
+  // Temp line
+  ctx.strokeStyle = "#f59e0b";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath(); drawSmoothPath(ctx, tCoords); ctx.stroke();
+
+  // X-axis labels
+  ctx.fillStyle = txtCol;
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  for (let i = 0; i < n; i += 2) {
+    const lbl = i === 0 ? "Now" : `+${i * 15}m`;
+    ctx.fillText(lbl, xAt(i), H - 6);
+  }
+
+  // Hover indicator
+  if (hoverIdx != null && pts[hoverIdx]) {
+    const hx = xAt(hoverIdx);
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.45)" : "rgba(0,0,0,0.35)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(hx, pad.t); ctx.lineTo(hx, pad.t + ch); ctx.stroke();
+    ctx.fillStyle = "#f59e0b";
+    ctx.beginPath(); ctx.arc(hx, tCoords[hoverIdx][1], 4, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+// ---- Hourly Multi-Metric Interactive Chart (24h / 48h / 72h) ----
+function drawHourlyChart(hoverIdx = null) {
+  const w = state.wx;
+  if (!w || !w.hours || !w.hours.length) return;
+  const setup = setupCanvas($("hrWrap"), $("hrCanvas"));
+  if (!setup) return;
+  const { ctx, W, H } = setup;
+  const hrs = w.hours.slice(0, state.wxHrSpan);
+  const n = hrs.length;
+  const pad = { l: 42, r: 18, t: 24, b: 30 };
+  const cw = W - pad.l - pad.r;
+  const ch = H - pad.t - pad.b;
+  const dark = state.theme === "dark";
+  const gridCol = dark ? "rgba(255,255,255,0.065)" : "rgba(0,0,0,0.075)";
+  const txtCol = dark ? "#8b94a3" : "#5b6370";
+  const inkCol = dark ? "#eef1f5" : "#121417";
+  const xAt = (i) => pad.l + (n === 1 ? cw / 2 : (i / (n - 1)) * cw);
+
+  // Night shading & midnight day dividers
+  for (let i = 0; i < n; i++) {
+    const d = new Date(hrs[i].time);
+    if (!hrs[i].day) {
+      const x1 = i === 0 ? pad.l : (xAt(i - 1) + xAt(i)) / 2;
+      const x2 = i === n - 1 ? W - pad.r : (xAt(i) + xAt(i + 1)) / 2;
+      ctx.fillStyle = dark ? "rgba(255,255,255,0.022)" : "rgba(15,23,42,0.032)";
+      ctx.fillRect(x1, pad.t, x2 - x1, ch);
+    }
+    if (d.getHours() === 0 && i > 0) {
+      const mx = xAt(i);
+      ctx.strokeStyle = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.16)";
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(mx, pad.t); ctx.lineTo(mx, pad.t + ch); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  const m = state.wxHrMetric;
+  const legendEl = $("hrLegend");
+  let yMin = 0, yMax = 100, unit = "";
+
+  if (m === "temp") {
+    const vals = hrs.flatMap((h) => [h.temp, h.feels]);
+    yMin = Math.floor((Math.min(...vals) - 4) / 5) * 5;
+    yMax = Math.ceil((Math.max(...vals) + 4) / 5) * 5;
+    unit = "°";
+    legendEl.innerHTML = `
+      <span><i class="lg-line" style="background:linear-gradient(90deg,#38bdf8,#4ade80,#fb923c)"></i>Temperature</span>
+      <span><i class="lg-dash"></i>Real Feel</span>
+      <span><i class="lg-bar" style="background:rgba(56,189,248,0.45)"></i>Precip %</span>`;
+  } else if (m === "precip") {
+    yMin = 0; yMax = 100; unit = "%";
+    legendEl.innerHTML = `
+      <span><i class="lg-line" style="background:#38bdf8"></i>Precip Probability (%)</span>
+      <span><i class="lg-bar" style="background:rgba(99,102,241,0.72)"></i>Liquid / Snow Rate (in/hr)</span>`;
+  } else if (m === "wind") {
+    const vals = hrs.flatMap((h) => [h.wind, h.gust]);
+    yMin = 0; yMax = Math.max(20, Math.ceil((Math.max(...vals) + 4) / 5) * 5); unit = " mph";
+    legendEl.innerHTML = `
+      <span><i class="lg-line" style="background:#2dd4bf"></i>Sustained Wind</span>
+      <span><i class="lg-dash" style="border-color:#f97316"></i>Wind Gusts</span>`;
+  } else if (m === "hum") {
+    yMin = 0; yMax = 100; unit = "%";
+    legendEl.innerHTML = `
+      <span><i class="lg-line" style="background:#38bdf8"></i>Relative Humidity (%)</span>
+      <span><i class="lg-dash" style="border-color:#a78bfa"></i>Dew Point (°F scaled)</span>`;
+  } else {
+    yMin = 0; yMax = Math.max(8, Math.ceil(Math.max(...hrs.map((h) => h.uv)) + 1)); unit = "";
+    legendEl.innerHTML = `
+      <span><i class="lg-line" style="background:#facc15"></i>UV Index</span>
+      <span><i class="lg-bar" style="background:rgba(148,163,184,0.32)"></i>Cloud Cover (%)</span>`;
+  }
+
+  const yAt = (v) => pad.t + (1 - (v - yMin) / Math.max(1, yMax - yMin)) * ch;
+
+  // Horizontal grid + Y labels
+  ctx.strokeStyle = gridCol;
+  ctx.lineWidth = 1;
+  ctx.fillStyle = txtCol;
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textAlign = "right";
+  const yTicks = 4;
+  for (let i = 0; i <= yTicks; i++) {
+    const v = yMin + ((yMax - yMin) * i) / yTicks;
+    const y = yAt(v);
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+    ctx.fillText(`${Math.round(v)}${unit === " mph" ? "" : unit}`, pad.l - 7, y + 3.5);
+  }
+
+  // Draw active metric layers
+  let mainPts = [];
+  if (m === "temp") {
+    // Bottom precip probability bars
+    const bw = Math.max(2, (cw / n) * 0.65);
+    for (let i = 0; i < n; i++) {
+      const rp = hrs[i].rain || 0;
+      if (rp <= 0) continue;
+      const bh = (rp / 100) * (ch * 0.28);
+      ctx.fillStyle = hrs[i].snow_in > 0.01 ? "rgba(186,230,253,0.45)" : "rgba(56,189,248,0.32)";
+      ctx.fillRect(xAt(i) - bw / 2, pad.t + ch - bh, bw, bh);
+    }
+
+    const tPts = hrs.map((h, i) => [xAt(i), yAt(h.temp)]);
+    const fPts = hrs.map((h, i) => [xAt(i), yAt(h.feels)]);
+    mainPts = tPts;
+
+    // Soft thermal fill under temp curve
+    const grad = makeThermalGradient(ctx, yMin, yMax, pad.t, pad.t + ch);
+    ctx.save();
+    ctx.beginPath();
+    drawSmoothPath(ctx, tPts);
+    ctx.lineTo(tPts[n - 1][0], pad.t + ch);
+    ctx.lineTo(tPts[0][0], pad.t + ch);
+    ctx.closePath();
+    ctx.globalAlpha = dark ? 0.16 : 0.13;
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle shaded difference band between Temp and Real Feel
+    ctx.save();
+    ctx.beginPath();
+    drawSmoothPath(ctx, tPts);
+    for (let i = n - 1; i >= 0; i--) ctx.lineTo(fPts[i][0], fPts[i][1]);
+    ctx.closePath();
+    ctx.fillStyle = dark ? "rgba(147, 197, 253, 0.08)" : "rgba(37, 99, 235, 0.08)";
+    ctx.fill();
+    ctx.restore();
+
+    // Real Feel dashed curve
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = dark ? "rgba(147, 197, 253, 0.78)" : "rgba(37, 99, 235, 0.72)";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath(); drawSmoothPath(ctx, fPts); ctx.stroke();
+    ctx.restore();
+
+    // Main thermal-gradient Temperature curve
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 2.8;
+    ctx.lineCap = "round";
+    ctx.beginPath(); drawSmoothPath(ctx, tPts); ctx.stroke();
+
+    // Direct peak / trough & periodic labels
+    ctx.fillStyle = inkCol;
+    ctx.font = "600 11px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    const step = n <= 24 ? 4 : n <= 48 ? 6 : 8;
+    for (let i = 0; i < n; i += step) {
+      ctx.fillText(`${Math.round(hrs[i].temp)}°`, tPts[i][0], Math.max(pad.t + 11, tPts[i][1] - 8));
+    }
+  } else if (m === "precip") {
+    const bw = Math.max(3, (cw / n) * 0.65);
+    const maxIn = Math.max(0.25, ...hrs.map((h) => h.precip_in));
+    for (let i = 0; i < n; i++) {
+      if (hrs[i].precip_in <= 0.001) continue;
+      const bh = (hrs[i].precip_in / maxIn) * (ch * 0.85);
+      ctx.fillStyle = hrs[i].snow_in > 0.01 ? "rgba(186,230,253,0.75)" : "rgba(99,102,241,0.65)";
+      ctx.beginPath();
+      ctx.roundRect(xAt(i) - bw / 2, pad.t + ch - bh, bw, bh, [3, 3, 0, 0]);
+      ctx.fill();
+    }
+    const pPts = hrs.map((h, i) => [xAt(i), yAt(h.rain || 0)]);
+    mainPts = pPts;
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath(); drawSmoothPath(ctx, pPts); ctx.stroke();
+  } else if (m === "wind") {
+    const wPts = hrs.map((h, i) => [xAt(i), yAt(h.wind)]);
+    const gPts = hrs.map((h, i) => [xAt(i), yAt(h.gust)]);
+    mainPts = wPts;
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = "#f97316";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath(); drawSmoothPath(ctx, gPts); ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = "#2dd4bf";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); drawSmoothPath(ctx, wPts); ctx.stroke();
+  } else if (m === "hum") {
+    const hPts = hrs.map((h, i) => [xAt(i), yAt(h.humidity)]);
+    const dPts = hrs.map((h, i) => [xAt(i), yAt(Math.max(0, Math.min(100, h.dew)))]);
+    mainPts = hPts;
+    ctx.save();
+    ctx.beginPath();
+    drawSmoothPath(ctx, hPts);
+    ctx.lineTo(hPts[n - 1][0], pad.t + ch);
+    ctx.lineTo(hPts[0][0], pad.t + ch);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(56,189,248,0.14)";
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath(); drawSmoothPath(ctx, hPts); ctx.stroke();
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "#a78bfa";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath(); drawSmoothPath(ctx, dPts); ctx.stroke();
+    ctx.restore();
+  } else {
+    const bw = Math.max(2.5, (cw / n) * 0.72);
+    for (let i = 0; i < n; i++) {
+      const bh = ((hrs[i].clouds || 0) / 100) * ch;
+      ctx.fillStyle = dark ? "rgba(148,163,184,0.16)" : "rgba(100,116,139,0.16)";
+      ctx.fillRect(xAt(i) - bw / 2, pad.t + ch - bh, bw, bh);
+    }
+    const uPts = hrs.map((h, i) => [xAt(i), yAt(h.uv)]);
+    mainPts = uPts;
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); drawSmoothPath(ctx, uPts); ctx.stroke();
+  }
+
+  // X-axis time ticks
+  ctx.fillStyle = txtCol;
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  const xStep = n <= 24 ? 3 : n <= 48 ? 6 : 8;
+  for (let i = 0; i < n; i += xStep) {
+    ctx.fillText(fmtHourLbl(hrs[i].time), xAt(i), H - 8);
+  }
+
+  // Hover crosshair
+  if (hoverIdx != null && mainPts[hoverIdx]) {
+    const hx = mainPts[hoverIdx][0];
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.5)" : "rgba(0,0,0,0.4)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(hx, pad.t); ctx.lineTo(hx, pad.t + ch); ctx.stroke();
+    ctx.fillStyle = inkCol;
+    ctx.beginPath(); ctx.arc(hx, mainPts[hoverIdx][1], 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+// ---- Daily & 16-Day Far-Out Trend Canvas + Range-Bar List ----
+function drawDailyChart(hoverIdx = null) {
+  const w = state.wx;
+  if (!w || !w.days || !w.days.length) return;
+  const setup = setupCanvas($("dayWrap"), $("dayCanvas"));
+  if (!setup) return;
+  const { ctx, W, H } = setup;
+  const days = w.days.slice(0, state.wxDaySpan);
+  const n = days.length;
+  const pad = { l: 42, r: 22, t: 22, b: 28 };
+  const cw = W - pad.l - pad.r;
+  const ch = H - pad.t - pad.b;
+  const dark = state.theme === "dark";
+  const gridCol = dark ? "rgba(255,255,255,0.065)" : "rgba(0,0,0,0.075)";
+  const txtCol = dark ? "#8b94a3" : "#5b6370";
+  const inkCol = dark ? "#eef1f5" : "#121417";
+
+  const vals = state.wxDayFeels
+    ? days.flatMap((d) => [d.high, d.low, d.feels_high, d.feels_low])
+    : days.flatMap((d) => [d.high, d.low]);
+  const yMin = Math.floor((Math.min(...vals) - 4) / 5) * 5;
+  const yMax = Math.ceil((Math.max(...vals) + 4) / 5) * 5;
+  const xAt = (i) => pad.l + (n === 1 ? cw / 2 : (i / (n - 1)) * cw);
+  const yAt = (v) => pad.t + (1 - (v - yMin) / Math.max(1, yMax - yMin)) * ch;
+
+  ctx.strokeStyle = gridCol;
+  ctx.lineWidth = 1;
+  ctx.fillStyle = txtCol;
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textAlign = "right";
+  for (let i = 0; i <= 4; i++) {
+    const v = yMin + ((yMax - yMin) * i) / 4;
+    const y = yAt(v);
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+    ctx.fillText(`${Math.round(v)}°`, pad.l - 7, y + 3.5);
+  }
+
+  // Daily precip accumulation bars at bottom
+  const maxFall = Math.max(0.5, ...days.map((d) => d.fall || 0));
+  const bw = Math.max(6, Math.min(22, (cw / n) * 0.42));
+  for (let i = 0; i < n; i++) {
+    if ((days[i].fall || 0) <= 0.01) continue;
+    const bh = (days[i].fall / maxFall) * (ch * 0.28);
+    ctx.fillStyle = days[i].snow_in > 0.2 ? "rgba(186,230,253,0.62)" : "rgba(56,189,248,0.42)";
+    ctx.beginPath();
+    ctx.roundRect(xAt(i) - bw / 2, pad.t + ch - bh, bw, bh, [3, 3, 0, 0]);
+    ctx.fill();
+  }
+
+  const hiPts = days.map((d, i) => [xAt(i), yAt(d.high)]);
+  const loPts = days.map((d, i) => [xAt(i), yAt(d.low)]);
+
+  // Thermal envelope fill between High & Low
+  ctx.save();
+  ctx.beginPath();
+  drawSmoothPath(ctx, hiPts);
+  for (let i = n - 1; i >= 0; i--) ctx.lineTo(loPts[i][0], loPts[i][1]);
+  ctx.closePath();
+  const envGrad = ctx.createLinearGradient(0, pad.t, 0, pad.t + ch);
+  envGrad.addColorStop(0, "rgba(251, 146, 60, 0.16)");
+  envGrad.addColorStop(1, "rgba(56, 189, 248, 0.12)");
+  ctx.fillStyle = envGrad;
+  ctx.fill();
+  ctx.restore();
+
+  if (state.wxDayFeels) {
+    const fhiPts = days.map((d, i) => [xAt(i), yAt(d.feels_high)]);
+    const floPts = days.map((d, i) => [xAt(i), yAt(d.feels_low)]);
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "rgba(251, 146, 60, 0.52)";
+    ctx.beginPath(); drawSmoothPath(ctx, fhiPts); ctx.stroke();
+    ctx.strokeStyle = "rgba(147, 197, 253, 0.58)";
+    ctx.beginPath(); drawSmoothPath(ctx, floPts); ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = "#fb923c";
+  ctx.lineWidth = 2.6;
+  ctx.beginPath(); drawSmoothPath(ctx, hiPts); ctx.stroke();
+
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = 2.4;
+  ctx.beginPath(); drawSmoothPath(ctx, loPts); ctx.stroke();
+
+  // Dots & labels
+  const lblStep = n <= 8 ? 1 : 2;
+  ctx.font = "600 10.5px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  for (let i = 0; i < n; i++) {
+    ctx.fillStyle = "#fb923c";
+    ctx.beginPath(); ctx.arc(hiPts[i][0], hiPts[i][1], 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#38bdf8";
+    ctx.beginPath(); ctx.arc(loPts[i][0], loPts[i][1], 3, 0, Math.PI * 2); ctx.fill();
+    if (i % lblStep === 0 || i === n - 1) {
+      ctx.fillStyle = inkCol;
+      ctx.fillText(`${Math.round(days[i].high)}°`, hiPts[i][0], Math.max(pad.t + 10, hiPts[i][1] - 7));
+      ctx.fillStyle = txtCol;
+      const dt = new Date(days[i].date + "T12:00:00");
+      const dlbl = i === 0 ? "Today" : n <= 8 ? dt.toLocaleDateString([], { weekday: "short" }) : dt.toLocaleDateString([], { month: "numeric", day: "numeric" });
+      ctx.fillText(dlbl, hiPts[i][0], H - 8);
+    }
+  }
+
+  if (hoverIdx != null && hiPts[hoverIdx]) {
+    const hx = hiPts[hoverIdx][0];
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.48)" : "rgba(0,0,0,0.38)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(hx, pad.t); ctx.lineTo(hx, pad.t + ch); ctx.stroke();
+  }
+}
+
+function renderDailyList(w) {
+  const days = (w.days || []).slice(0, state.wxDaySpan);
+  const box = $("dayList");
+  box.replaceChildren();
+  if (!days.length) return;
+  const spanMin = Math.min(...days.map((d) => d.low));
+  const spanMax = Math.max(...days.map((d) => d.high));
+  const span = Math.max(1, spanMax - spanMin);
+
+  days.forEach((d, idx) => {
+    const dt = new Date(d.date + "T12:00:00");
+    const wk = idx === 0 ? "Today" : dt.toLocaleDateString([], { weekday: "short" });
+    const md = dt.toLocaleDateString([], { month: "short", day: "numeric" });
+    const leftPct = ((d.low - spanMin) / span) * 100;
+    const widthPct = Math.max(4, ((d.high - d.low) / span) * 100);
+    const barBg = `linear-gradient(90deg, ${tempColor(d.low)}, ${tempColor(d.high)})`;
+
+    let rainTxt = "—";
+    let rainDry = true;
+    if ((d.rain || 0) >= 10 || d.fall >= 0.01 || d.snow_in >= 0.1) {
+      rainDry = false;
+      const amt = d.snow_in >= 0.1 ? `${d.snow_in.toFixed(1)}"❄` : d.fall >= 0.01 ? `${d.fall.toFixed(2)}"` : "";
+      rainTxt = `${d.rain != null ? d.rain + "%" : ""}${amt ? " " + amt : ""}`.trim();
+    }
+
+    const row = el("div", "day-row");
+    const btn = el("button", "day-main");
+    btn.innerHTML = `
+      <div class="day-name">${wk}<small>${md}</small></div>
+      <div>${wxSvgIcon(d.code, true, 24)}</div>
+      <div class="day-cond">${esc(WMO[d.code] || "")}</div>
+      <div class="day-rain${rainDry ? " dry" : ""}">${esc(rainTxt)}</div>
+      <div class="day-lo">${Math.round(d.low)}°</div>
+      <div class="day-bar-track"><div class="day-bar-fill" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%;background:${barBg}"></div></div>
+      <div class="day-hi">${Math.round(d.high)}°</div>`;
+
+    const det = el("div", "day-detail");
+    const sr = d.sunrise ? fmtShortClock(d.sunrise) : "—";
+    const ss = d.sunset ? fmtShortClock(d.sunset) : "—";
+    det.innerHTML = `
+      <div><div class="day-d-k">Real Feel H / L</div><div class="day-d-v">${Math.round(d.feels_high)}° / ${Math.round(d.feels_low)}°</div></div>
+      <div><div class="day-d-k">Wind / Gusts</div><div class="day-d-v">${Math.round(d.wind_max)} / ${Math.round(d.gust_max)} mph</div></div>
+      <div><div class="day-d-k">Precipitation</div><div class="day-d-v">${d.fall.toFixed(2)} in${d.snow_in > 0.05 ? ` (${d.snow_in.toFixed(1)}" snow)` : ""}${d.precip_hours > 0 ? ` · ${Math.round(d.precip_hours)}h` : ""}</div></div>
+      <div><div class="day-d-k">Peak UV</div><div class="day-d-v">${d.uv != null ? `${d.uv.toFixed(1)} (${uvLabel(d.uv)})` : "—"}</div></div>
+      <div><div class="day-d-k">Sun</div><div class="day-d-v">${sr} – ${ss}</div></div>`;
+
+    btn.addEventListener("click", () => row.classList.toggle("open"));
+    row.append(btn, det);
+    box.append(row);
+  });
+}
+
+// ---- Scrubbing helpers for MinuteCast, Hourly & Daily charts ----
+function bindScrub(wrapId, tipId, getCount, onDraw, renderTip) {
+  const wrap = $(wrapId);
+  const tip = $(tipId);
+  const handle = (clientX) => {
+    const n = getCount();
+    if (!n) return;
+    const rect = wrap.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const idx = Math.max(0, Math.min(n - 1, Math.round(((x - 40) / Math.max(1, rect.width - 58)) * (n - 1))));
+    onDraw(idx);
+    tip.innerHTML = renderTip(idx);
+    tip.style.display = "block";
+    const left = x > rect.width * 0.62 ? Math.max(8, x - 185) : Math.min(rect.width - 175, x + 14);
+    tip.style.left = `${left}px`;
+  };
+  wrap.addEventListener("mousemove", (e) => handle(e.clientX));
+  wrap.addEventListener("touchmove", (e) => { if (e.touches[0]) handle(e.touches[0].clientX); }, { passive: true });
+  const clear = () => { tip.style.display = "none"; onDraw(null); };
+  wrap.addEventListener("mouseleave", clear);
+  wrap.addEventListener("touchend", clear);
+  new ResizeObserver(() => onDraw(null)).observe(wrap);
+}
+
+bindScrub(
+  "mcWrap", "mcTip",
+  () => (state.wx && state.wx.minutely ? state.wx.minutely.length : 0),
+  drawMinuteCast,
+  (i) => {
+    const p = state.wx.minutely[i];
+    const rate = p.precip_in * 4;
+    return `<b>${i === 0 ? "Now" : fmtShortClock(p.time)}</b>
+      <div class="t-row"><span>Temp / Feel</span><strong>${Math.round(p.temp)}° / ${Math.round(p.feels)}°</strong></div>
+      <div class="t-row"><span>Precip rate</span><strong>${rate.toFixed(2)} in/hr</strong></div>
+      ${p.snow_in > 0.01 ? `<div class="t-row"><span>Snow</span><strong>${p.snow_in.toFixed(2)}"</strong></div>` : ""}`;
+  }
+);
+
+bindScrub(
+  "hrWrap", "hrTip",
+  () => (state.wx && state.wx.hours ? Math.min(state.wxHrSpan, state.wx.hours.length) : 0),
+  drawHourlyChart,
+  (i) => {
+    const h = state.wx.hours[i];
+    const d = new Date(h.time);
+    const when = d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+    return `<b>${when}</b>
+      <div class="t-row"><span>${esc(WMO[h.code] || "")}</span><strong>${Math.round(h.temp)}°F</strong></div>
+      <div class="t-row"><span>Real Feel</span><strong>${Math.round(h.feels)}°F</strong></div>
+      <div class="t-row"><span>Precip</span><strong>${h.rain != null ? h.rain + "%" : "0%"}${h.precip_in > 0.005 ? ` · ${h.precip_in.toFixed(2)}"` : ""}</strong></div>
+      <div class="t-row"><span>Wind</span><strong>${Math.round(h.wind)} mph ${compassDir(h.wind_from)} (g ${Math.round(h.gust)})</strong></div>
+      <div class="t-row"><span>Hum / UV</span><strong>${Math.round(h.humidity)}% · UV ${h.uv.toFixed(1)}</strong></div>`;
+  }
+);
+
+bindScrub(
+  "dayWrap", "dayTip",
+  () => (state.wx && state.wx.days ? Math.min(state.wxDaySpan, state.wx.days.length) : 0),
+  drawDailyChart,
+  (i) => {
+    const d = state.wx.days[i];
+    const dt = new Date(d.date + "T12:00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    return `<b>${dt}</b>
+      <div class="t-row"><span>${esc(WMO[d.code] || "")}</span><strong>${Math.round(d.high)}° / ${Math.round(d.low)}°</strong></div>
+      <div class="t-row"><span>Real Feel</span><strong>${Math.round(d.feels_high)}° / ${Math.round(d.feels_low)}°</strong></div>
+      <div class="t-row"><span>Precip</span><strong>${d.rain != null ? d.rain + "%" : "—"} · ${d.fall.toFixed(2)}"</strong></div>
+      <div class="t-row"><span>Wind max</span><strong>${Math.round(d.wind_max)} mph (g ${Math.round(d.gust_max)})</strong></div>`;
+  }
+);
+
+// ---- Interactive Radar & Weather Stations Map (Leaflet + IEM NEXRAD / RainViewer) ----
+const wxMapState = {
+  map: null,
+  baseLayer: null,
+  overlayGroup: null,
+  radarLayers: [],
+  radarMeta: [],
+  frameIdx: 0,
+  playing: false,
+  timer: 0,
+  markers: new Map(),
+};
+
+function basemapUrl() {
+  const style = state.theme === "dark" ? "dark_all" : "light_all";
+  return `https://{s}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}{r}.png`;
+}
+
+function syncWxMapTheme() {
+  if (!wxMapState.map || !wxMapState.baseLayer) return;
+  wxMapState.baseLayer.setUrl(basemapUrl());
+}
+
+function makePinIcon(cls, label) {
+  return L.divIcon({
+    className: "",
+    html: `<div class="mk-pin ${cls}">${esc(label)}</div>`,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+  });
+}
+
+function initWxMapIfNeeded(w) {
+  if (typeof L === "undefined") {
+    setTimeout(() => initWxMapIfNeeded(w), 250);
+    return;
+  }
+  const { lat, lon } = w.location;
+  if (!wxMapState.map) {
+    wxMapState.map = L.map("wxMap", { zoomControl: true, attributionControl: true }).setView([lat, lon], 9);
+    wxMapState.baseLayer = L.tileLayer(basemapUrl(), {
+      subdomains: "abcd",
+      maxZoom: 18,
+      attribution: "&copy; OSM &copy; CARTO · NOAA NEXRAD / IEM",
+    }).addTo(wxMapState.map);
+    wxMapState.overlayGroup = L.layerGroup().addTo(wxMapState.map);
+    // Default to RainViewer automatically if outside U.S. (no NWS stations)
+    if (!w.stations) {
+      state.wxRadarSrc = "rainviewer";
+      document.querySelectorAll("#radarSrcSeg button").forEach((b) => b.classList.toggle("on", b.dataset.rsrc === "rainviewer"));
+    }
+    loadRadarFrames();
+  }
+  renderWxStationsAndMap(w);
+  setTimeout(() => wxMapState.map && wxMapState.map.invalidateSize(), 60);
+}
+
+function clearRadarLayers() {
+  stopRadarPlay();
+  for (const l of wxMapState.radarLayers) {
+    if (wxMapState.map) wxMapState.map.removeLayer(l);
+  }
+  wxMapState.radarLayers = [];
+  wxMapState.radarMeta = [];
+}
+
+async function loadRadarFrames() {
+  if (!wxMapState.map || typeof L === "undefined") return;
+  clearRadarLayers();
+  const slider = $("radarSlider");
+
+  if (state.wxRadarSrc === "nexrad") {
+    // 11 official NOAA/IEM NEXRAD frames: -50m .. Now in 5-min intervals
+    const suffixes = ["-m50m", "-m45m", "-m40m", "-m35m", "-m30m", "-m25m", "-m20m", "-m15m", "-m10m", "-m05m", ""];
+    const nowMin = Math.floor(Date.now() / 300000) * 300000;
+    suffixes.forEach((suf, i) => {
+      const minsAgo = (suffixes.length - 1 - i) * 5;
+      const ts = new Date(nowMin - minsAgo * 60000);
+      const url = `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913${suf}/{z}/{x}/{y}.png`;
+      const layer = L.tileLayer(url, { opacity: 0, maxNativeZoom: 10, maxZoom: 16, zIndex: 10 }).addTo(wxMapState.map);
+      wxMapState.radarLayers.push(layer);
+      wxMapState.radarMeta.push({
+        label: minsAgo === 0 ? "Live" : ts.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+      });
+    });
+  } else {
+    try {
+      const rv = await fetch("https://api.rainviewer.com/public/weather-maps.json").then((r) => r.json());
+      const host = rv.host || "https://tilecache.rainviewer.com";
+      const frames = (rv.radar && rv.radar.past) || [];
+      for (const fr of frames) {
+        const url = `${host}${fr.path}/256/{z}/{x}/{y}/2/1_1.png`;
+        const layer = L.tileLayer(url, { opacity: 0, maxNativeZoom: 7, maxZoom: 16, zIndex: 10 }).addTo(wxMapState.map);
+        wxMapState.radarLayers.push(layer);
+        wxMapState.radarMeta.push({
+          label: new Date(fr.time * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+        });
+      }
+    } catch {
+      toast("RainViewer unavailable; switching to NEXRAD");
+      state.wxRadarSrc = "nexrad";
+      document.querySelectorAll("#radarSrcSeg button").forEach((b) => b.classList.toggle("on", b.dataset.rsrc === "nexrad"));
+      return loadRadarFrames();
+    }
+  }
+
+  const maxIdx = Math.max(0, wxMapState.radarLayers.length - 1);
+  slider.max = String(maxIdx);
+  setRadarFrame(maxIdx);
+}
+
+function setRadarFrame(idx) {
+  const n = wxMapState.radarLayers.length;
+  if (!n) return;
+  wxMapState.frameIdx = ((idx % n) + n) % n;
+  wxMapState.radarLayers.forEach((l, i) => l.setOpacity(i === wxMapState.frameIdx ? 0.68 : 0));
+  $("radarSlider").value = String(wxMapState.frameIdx);
+  const meta = wxMapState.radarMeta[wxMapState.frameIdx];
+  $("radarTs").textContent = meta ? meta.label : "—";
+}
+
+function stopRadarPlay() {
+  wxMapState.playing = false;
+  clearInterval(wxMapState.timer);
+  wxMapState.timer = 0;
+  $("radarPlayBtn").textContent = "▶ Play";
+  $("radarPlayBtn").classList.remove("on");
+}
+
+function toggleRadarPlay() {
+  if (wxMapState.playing) return stopRadarPlay();
+  if (!wxMapState.radarLayers.length) return;
+  wxMapState.playing = true;
+  $("radarPlayBtn").textContent = "⏸ Pause";
+  $("radarPlayBtn").classList.add("on");
+  wxMapState.timer = setInterval(() => setRadarFrame(wxMapState.frameIdx + 1), 650);
+}
+
+function renderWxStationsAndMap(w) {
+  const grp = wxMapState.overlayGroup;
+  const list = $("stnList");
+  list.replaceChildren();
+  wxMapState.markers.clear();
+  if (grp) grp.clearLayers();
+
+  const { lat, lon, grid_lat, grid_lon, grid_distance_mi, elevation_ft, model } = w.location;
+  const st = w.stations;
+
+  const focusPoint = (key, ptLat, ptLon, z = 11) => {
+    if (!wxMapState.map) return;
+    wxMapState.map.flyTo([ptLat, ptLon], z, { duration: 0.65 });
+    const mk = wxMapState.markers.get(key);
+    if (mk) mk.openPopup();
+  };
+
+  if (grp) {
+    // Home pin
+    const homeMk = L.marker([lat, lon], { icon: makePinIcon("mk-home", "HOME"), zIndexOffset: 900 })
+      .bindPopup(`<b>Home</b><br>${lat.toFixed(4)}, ${lon.toFixed(4)}<br>Forecast now: <b>${Math.round(w.now.temp)}°F</b> (Feels ${Math.round(w.now.feels)}°F)`)
+      .addTo(grp);
+    wxMapState.markers.set("home", homeMk);
+
+    // Open-Meteo HRRR / Model Grid pin + connector
+    L.polyline([[lat, lon], [grid_lat, grid_lon]], { color: "#8b5cf6", weight: 2, dashArray: "5 5", opacity: 0.85 }).addTo(grp);
+    const gridMk = L.marker([grid_lat, grid_lon], { icon: makePinIcon("mk-grid", `GRID · ${grid_distance_mi.toFixed(1)}mi`), zIndexOffset: 600 })
+      .bindPopup(`<b>Forecast &amp; MinuteCast Grid Cell</b><br>${esc(model)}<br>${grid_lat.toFixed(4)}, ${grid_lon.toFixed(4)} · ${grid_distance_mi.toFixed(1)} mi away · elev ${Math.round(elevation_ft)} ft`)
+      .addTo(grp);
+    wxMapState.markers.set("grid", gridMk);
+  }
+
+  // Side list entry 1: Forecast / MinuteCast Grid
+  const gridCard = el("button", "stn-item grid-src");
+  gridCard.innerHTML = `
+    <div class="stn-row1">
+      <span class="stn-id">MinuteCast &amp; Hourly Grid <span class="stn-tag grid">Model</span></span>
+      <span class="stn-dist">${grid_distance_mi.toFixed(1)} mi</span>
+    </div>
+    <div class="stn-name">${esc(model)} · ${grid_lat.toFixed(4)}, ${grid_lon.toFixed(4)} · ${Math.round(elevation_ft)} ft</div>
+    <div class="stn-obs"><b>${Math.round(w.now.temp)}°F</b><span>Feels ${Math.round(w.now.feels)}°F · Used for MinuteCast, Hourly &amp; 16-day</span></div>`;
+  gridCard.addEventListener("click", () => focusPoint("grid", grid_lat, grid_lon, 11));
+  list.append(gridCard);
+
+  // Side list entry 2: Nearest NOAA NEXRAD Doppler Radar Site
+  if (st && st.radar) {
+    const r = st.radar;
+    if (grp) {
+      L.polyline([[lat, lon], [r.lat, r.lon]], { color: "#f59e0b", weight: 1.8, dashArray: "6 6", opacity: 0.7 }).addTo(grp);
+      L.circle([r.lat, r.lon], { radius: 8000, color: "#f59e0b", weight: 1, fillOpacity: 0.12 }).addTo(grp);
+      const rMk = L.marker([r.lat, r.lon], { icon: makePinIcon("mk-radar", `RADAR ${r.id}`), zIndexOffset: 700 })
+        .bindPopup(`<b>${esc(r.id)} · ${esc(r.name)}</b><br>${esc(r.station_type)} Doppler Radar<br><b>${r.distance_mi.toFixed(1)} mi</b> from Home`)
+        .addTo(grp);
+      wxMapState.markers.set("radar", rMk);
+    }
+    const rCard = el("button", "stn-item radar-src");
+    rCard.innerHTML = `
+      <div class="stn-row1">
+        <span class="stn-id">${esc(r.id)} · ${esc(r.station_type)} <span class="stn-tag radar">Doppler</span></span>
+        <span class="stn-dist">${r.distance_mi.toFixed(1)} mi</span>
+      </div>
+      <div class="stn-name">${esc(r.name)}${st.office ? ` · NWS Office ${esc(st.office)}` : ""}</div>
+      <div class="stn-obs"><span>Official NOAA Doppler dish driving live precipitation radar</span></div>`;
+    rCard.addEventListener("click", () => {
+      if (wxMapState.map) wxMapState.map.fitBounds([[lat, lon], [r.lat, r.lon]], { padding: [48, 48] });
+      const mk = wxMapState.markers.get("radar");
+      if (mk) setTimeout(() => mk.openPopup(), 450);
+    });
+    list.append(rCard);
+  }
+
+  // Side list entries 3+: Closest physical NOAA ASOS/AWOS Weather Stations
+  const stns = (st && st.nearest) || [];
+  $("stnSummary").textContent = stns.length
+    ? `${stns.length} closest NOAA ASOS/AWOS stations + radar & model grid`
+    : "Forecast grid & global radar (NOAA station data is U.S.-only)";
+
+  stns.forEach((s, i) => {
+    const isBest = i === 0;
+    const obsLine = [];
+    if (s.temp_f != null) obsLine.push(`<b>${s.temp_f.toFixed(1)}°F</b>`);
+    if (s.wind_mph != null) obsLine.push(`<span>${Math.round(s.wind_mph)} mph ${compassDir(s.wind_from)}${s.gust_mph ? ` (g ${Math.round(s.gust_mph)})` : ""}</span>`);
+    if (s.pressure_inhg != null) obsLine.push(`<span>${s.pressure_inhg.toFixed(2)} inHg</span>`);
+    if (s.text) obsLine.push(`<span>${esc(s.text)}</span>`);
+    if (s.observed_at) obsLine.push(`<span>@ ${fmtShortClock(s.observed_at)}</span>`);
+
+    if (grp) {
+      if (isBest) {
+        L.polyline([[lat, lon], [s.lat, s.lon]], { color: "#10b981", weight: 2.2, opacity: 0.85 }).addTo(grp);
+      }
+      const pinTxt = s.temp_f != null ? `${s.id} ${Math.round(s.temp_f)}°` : s.id;
+      const mk = L.marker([s.lat, s.lon], {
+        icon: makePinIcon(isBest ? "mk-stn-best" : "mk-stn", pinTxt),
+        zIndexOffset: isBest ? 800 : 400,
+      }).bindPopup(
+        `<b>${esc(s.id)} · ${esc(s.name)}</b><br>`
+        + `${isBest ? "<b>Closest physical weather station</b> · " : ""}${s.distance_mi.toFixed(1)} mi away`
+        + (s.elevation_ft != null ? ` · elev ${Math.round(s.elevation_ft)} ft` : "")
+        + (obsLine.length ? `<br>${obsLine.join(" · ")}` : "<br>Nearby NOAA ASOS/AWOS station")
+      ).addTo(grp);
+      wxMapState.markers.set(s.id, mk);
+    }
+
+    const card = el("button", `stn-item${isBest ? " primary" : ""}`);
+    card.innerHTML = `
+      <div class="stn-row1">
+        <span class="stn-id">${esc(s.id)} ${isBest ? `<span class="stn-tag live">Closest Station</span>` : `<span class="stn-tag">ASOS</span>`}</span>
+        <span class="stn-dist">${s.distance_mi.toFixed(1)} mi</span>
+      </div>
+      <div class="stn-name">${esc(s.name)}${s.elevation_ft != null ? ` · ${Math.round(s.elevation_ft)} ft` : ""}</div>
+      ${obsLine.length ? `<div class="stn-obs">${obsLine.join("")}</div>` : ""}`;
+    card.addEventListener("click", () => focusPoint(s.id, s.lat, s.lon, isBest ? 11 : 10));
+    list.append(card);
+  });
+}
+
+function renderWxCharts() {
+  if (!state.wx) return;
+  drawMinuteCast();
+  drawHourlyChart();
+  drawDailyChart();
+}
+
+async function loadWeatherView(force = false) {
+  try {
+    if (!state.wx || force) {
+      state.wx = await api("/api/v1/weather");
+    }
+    const w = state.wx;
+    renderWxAlerts(w);
+    renderWxHero(w);
+    summarizeMinuteCast(w);
+    renderDailyList(w);
+    requestAnimationFrame(() => {
+      renderWxCharts();
+      initWxMapIfNeeded(w);
+    });
+  } catch (e) {
+    $("wxHeroBody").innerHTML = `<p class="empty">Weather unavailable: ${esc(e.message)}</p>`;
+  }
+}
+
+// Weather tab controls
+$("wxRefreshBtn").addEventListener("click", async () => {
+  await loadWeatherView(true);
+  loadPills();
+  toast("Weather refreshed");
+});
+document.querySelectorAll("#hrMetricSeg button").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.wxHrMetric = b.dataset.m;
+    document.querySelectorAll("#hrMetricSeg button").forEach((x) => x.classList.toggle("on", x === b));
+    drawHourlyChart();
+  });
+});
+document.querySelectorAll("#hrSpanSeg button").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.wxHrSpan = Number(b.dataset.s);
+    document.querySelectorAll("#hrSpanSeg button").forEach((x) => x.classList.toggle("on", x === b));
+    drawHourlyChart();
+  });
+});
+document.querySelectorAll("#daySpanSeg button").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.wxDaySpan = Number(b.dataset.d);
+    document.querySelectorAll("#daySpanSeg button").forEach((x) => x.classList.toggle("on", x === b));
+    drawDailyChart();
+    if (state.wx) renderDailyList(state.wx);
+  });
+});
+$("dayFeelsToggle").addEventListener("click", () => {
+  state.wxDayFeels = !state.wxDayFeels;
+  $("dayFeelsToggle").classList.toggle("on", state.wxDayFeels);
+  drawDailyChart();
+});
+document.querySelectorAll("#radarSrcSeg button").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.wxRadarSrc = b.dataset.rsrc;
+    document.querySelectorAll("#radarSrcSeg button").forEach((x) => x.classList.toggle("on", x === b));
+    loadRadarFrames();
+  });
+});
+$("radarPlayBtn").addEventListener("click", toggleRadarPlay);
+$("radarSlider").addEventListener("input", (e) => {
+  stopRadarPlay();
+  setRadarFrame(Number(e.target.value));
+});
+$("mapCenterHome").addEventListener("click", () => {
+  if (!wxMapState.map || !state.wx) return;
+  wxMapState.map.flyTo([state.wx.location.lat, state.wx.location.lon], 9, { duration: 0.6 });
+});
+$("mapFitStations").addEventListener("click", () => {
+  if (!wxMapState.map || !state.wx) return;
+  const pts = [[state.wx.location.lat, state.wx.location.lon]];
+  for (const s of (state.wx.stations && state.wx.stations.nearest) || []) pts.push([s.lat, s.lon]);
+  wxMapState.map.fitBounds(pts, { padding: [44, 44] });
+});
+$("mapShowRadar").addEventListener("click", () => {
+  if (!wxMapState.map || !state.wx || !state.wx.stations || !state.wx.stations.radar) {
+    toast("No NEXRAD radar station metadata for this location");
+    return;
+  }
+  const r = state.wx.stations.radar;
+  wxMapState.map.fitBounds([[state.wx.location.lat, state.wx.location.lon], [r.lat, r.lon]], { padding: [52, 52] });
+  const mk = wxMapState.markers.get("radar");
+  if (mk) setTimeout(() => mk.openPopup(), 450);
+});
+
 // ---------- Boot ----------
 async function boot() {
   applyTheme();
+  const hashTab = location.hash.slice(1);
+  if (["cameras", "weather", "house"].includes(hashTab)) setTab(hashTab, false);
   try {
     state.cameras = await api("/api/v1/cameras");
   } catch {
@@ -1578,6 +3142,7 @@ async function boot() {
   setInterval(loadHealth, 30000);
   setInterval(() => { if (!document.hidden) loadPills(); }, 60000);
   setInterval(() => { if (!document.hidden && state.tab === "cameras") loadEvents(); }, 20000);
+  setInterval(() => { if (!document.hidden && state.tab === "weather") loadWeatherView(true); }, 300000);
 }
 
 boot();

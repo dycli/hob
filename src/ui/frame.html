@@ -441,8 +441,8 @@ function drawForecast(w, a) {
   const light = (new Date(today.sunset) - new Date(today.sunrise)) / 60e3;
   fact("Sunset", hhmm(today.sunset), `${Math.floor(light / 60)}h ${Math.round(light % 60)}m of daylight`);
 
-  left.append(head, facts, chart(w.hours));
-  const week = ranges(w.days);
+  left.append(head, facts, chart(w.hours.slice(0, 25)));
+  const week = ranges(w.days.slice(0, 7));
   if (a) {
     const inside = el("div", "air");
     airLine(inside, a, true);
