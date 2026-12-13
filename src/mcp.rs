@@ -48,7 +48,7 @@ pub fn post(app: &Arc<App>, req: &Request) -> Response {
     if !req.peer.is_some_and(|p| p.is_loopback()) {
         return Response::empty(404);
     }
-    if req.origin {
+    if req.origin.is_some() {
         return Response::empty(403);
     }
     let Ok(msg) = serde_json::from_slice::<Value>(&req.body) else {

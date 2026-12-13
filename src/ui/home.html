@@ -1295,7 +1295,15 @@ function connectLive(videoEl, camId, hd, onMode) {
 
   const cleanupTransport = () => {
     clearTimeout(fallbackTimer);
-    if (pc) { try { pc.close(); } catch {} pc = null; }
+    if (pc) {
+      try {
+        pc.oniceconnectionstatechange = null;
+        pc.onicecandidate = null;
+        pc.ontrack = null;
+        pc.close();
+      } catch {}
+      pc = null;
+    }
     if (ws) { try { ws.onclose = ws.onerror = ws.onmessage = null; ws.close(); } catch {} ws = null; }
     if (objUrl) { URL.revokeObjectURL(objUrl); objUrl = null; }
     ms = null; sb = null;
@@ -1760,6 +1768,14 @@ function bindPtz() {
   }
   const keyMap = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
   let heldKey = null;
+  let keyTimer = 0;
+  const stopHeldKey = () => {
+    if (!heldKey) return;
+    heldKey = null;
+    clearInterval(keyTimer);
+    keyTimer = 0;
+    sendPtz("stop");
+  };
   window.addEventListener("keydown", (e) => {
     if (!state.focusCam || state.tab !== "cameras") return;
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
@@ -1767,23 +1783,27 @@ function bindPtz() {
       const cam = state.cameras.find((c) => c.id === state.focusCam);
       if (!cam || !cam.turns) return;
       e.preventDefault();
-      if (!e.repeat) {
+      if (!e.repeat && heldKey !== e.key) {
+        clearInterval(keyTimer);
         heldKey = e.key;
-        sendPtz(keyMap[e.key]);
+        const way = keyMap[e.key];
+        sendPtz(way);
+        keyTimer = setInterval(() => sendPtz(way), 380);
       }
     } else if (e.key === "f" || e.key === "F") {
       e.preventDefault();
       toggleFullscreen();
     } else if (e.key === "Escape" && !document.fullscreenElement) {
+      stopHeldKey();
       closeFocus();
     }
   });
   window.addEventListener("keyup", (e) => {
     if (heldKey && e.key === heldKey) {
-      heldKey = null;
-      sendPtz("stop");
+      stopHeldKey();
     }
   });
+  window.addEventListener("blur", stopHeldKey);
 }
 bindPtz();
 
@@ -2962,6 +2982,8 @@ const wxMapState = {
   frameIdx: 0,
   playing: false,
   timer: 0,
+  initTimer: 0,
+  radarGen: 0,
   markers: new Map(),
 };
 
@@ -3026,9 +3048,12 @@ function declutterMapLabels() {
   }
 }
 
-function initWxMapIfNeeded(w) {
+function initWxMapIfNeeded(w, attempt = 0) {
+  clearTimeout(wxMapState.initTimer);
+  wxMapState.initTimer = 0;
   if (typeof L === "undefined" || typeof L.maplibreGL !== "function") {
-    setTimeout(() => initWxMapIfNeeded(w), 250);
+    if (attempt >= 20) return;
+    wxMapState.initTimer = setTimeout(() => initWxMapIfNeeded(w, attempt + 1), 250);
     return;
   }
   const { lat, lon } = w.location;
@@ -3072,6 +3097,7 @@ function clearRadarLayers() {
 
 async function loadRadarFrames() {
   if (!wxMapState.map || typeof L === "undefined") return;
+  const gen = ++wxMapState.radarGen;
   clearRadarLayers();
   const slider = $("radarSlider");
 
@@ -3092,6 +3118,7 @@ async function loadRadarFrames() {
   } else {
     try {
       const rv = await fetch("https://api.rainviewer.com/public/weather-maps.json").then((r) => r.json());
+      if (gen !== wxMapState.radarGen || !wxMapState.map) return;
       const host = rv.host || "https://tilecache.rainviewer.com";
       const frames = (rv.radar && rv.radar.past) || [];
       for (const fr of frames) {
@@ -3103,6 +3130,7 @@ async function loadRadarFrames() {
         });
       }
     } catch {
+      if (gen !== wxMapState.radarGen) return;
       toast("RainViewer unavailable; switching to NEXRAD");
       state.wxRadarSrc = "nexrad";
       document.querySelectorAll("#radarSrcSeg button").forEach((b) => b.classList.toggle("on", b.dataset.rsrc === "nexrad"));
@@ -3110,6 +3138,7 @@ async function loadRadarFrames() {
     }
   }
 
+  if (gen !== wxMapState.radarGen) return;
   const maxIdx = Math.max(0, wxMapState.radarLayers.length - 1);
   slider.max = String(maxIdx);
   setRadarFrame(maxIdx);

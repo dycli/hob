@@ -94,22 +94,27 @@ impl<T: Clone> Cached<T> {
 
     /// The held answer while fresh, else a new one; when the fetch fails,
     /// the last good answer however old, or the failure if there is none.
-    /// Callers wait on one fetch rather than each starting their own.
+    /// Does not hold the cache mutex across network I/O.
     pub fn get(&self, fetch: impl FnOnce() -> Result<T, String>) -> Result<T, Fault> {
-        let mut held = self.held.lock().expect("cache");
-        if let Some((at, v)) = held.as_ref()
-            && at.elapsed() < self.fresh
         {
-            return Ok(v.clone());
+            let held = self.held.lock().expect("cache");
+            if let Some((at, v)) = held.as_ref()
+                && at.elapsed() < self.fresh
+            {
+                return Ok(v.clone());
+            }
         }
         match self.tracker.record(fetch()) {
             Ok(v) => {
-                *held = Some((Instant::now(), v.clone()));
+                *self.held.lock().expect("cache") = Some((Instant::now(), v.clone()));
                 Ok(v)
             }
             Err(e) => {
                 eprintln!("{e}");
-                held.as_ref()
+                self.held
+                    .lock()
+                    .expect("cache")
+                    .as_ref()
                     .map(|(_, v)| v.clone())
                     .ok_or(Fault::Unavailable(e))
             }
