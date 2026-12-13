@@ -43,6 +43,16 @@ fn home() -> Response {
     .cache("no-cache")
 }
 
+/// Shared WebRTC / MSE / MP4 live video player used by `home.html` and `frame.html`.
+fn player_js() -> Response {
+    Response::bytes(
+        200,
+        "application/javascript; charset=utf-8",
+        include_str!("ui/player.js"),
+    )
+    .cache("no-cache")
+}
+
 pub fn failed(f: Fault) -> Response {
     match f {
         Fault::Unknown(s) => Response::text(404, &s),
@@ -69,6 +79,7 @@ pub fn route(app: &Arc<App>, req: &Request) -> Response {
     match (req.method.as_str(), &parts[..]) {
         (_, [""]) if get => frame(),
         (_, ["home"]) if get => home(),
+        (_, ["static", "player.js"]) if get => player_js(),
         ("POST", ["mcp"]) => crate::mcp::post(app, req),
         (_, ["mcp"]) => Response::empty(405),
         // The frame's page before this service polled here for its server's
@@ -222,4 +233,31 @@ pub fn nudge(app: &Arc<App>, id: &str, way: Way) -> Result<(), Fault> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::Body;
+
+    #[test]
+    fn static_player_js_served_and_referenced() {
+        let resp = player_js();
+        assert_eq!(resp.status, 200);
+        assert!(
+            resp.headers
+                .iter()
+                .any(|(k, v)| *k == "Content-Type" && v.contains("javascript"))
+        );
+        let Body::Bytes(bytes) = resp.body else {
+            panic!("expected bytes body for player.js");
+        };
+        let js = std::str::from_utf8(&bytes).unwrap();
+        assert!(js.contains("HobPlayer"));
+        assert!(include_str!("ui/home.html").contains("/static/player.js"));
+        assert!(include_str!("ui/frame.html").contains("/static/player.js"));
+        let cameras = include_str!("ui/cameras.html").replace("/*HOB_PLAYER*/", js);
+        assert!(!cameras.contains("/*HOB_PLAYER*/"));
+        assert!(cameras.contains("HobPlayer"));
+    }
 }
