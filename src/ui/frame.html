@@ -339,6 +339,7 @@
   <div class="row"><div>Refresh the frame</div><button id="reload">Reload</button></div>
 </div>
 </main>
+<script src="/static/player.js"></script>
 <script>
 // How long each photo stays, how often the album and the board are read.
 // Each photo's time is a setting, kept on the frame.
@@ -832,124 +833,21 @@ $("photo").addEventListener("pointercancel", release);
 // when /live/ws is proxied (frame.su.is) and fall back seamlessly to live.mp4
 // on direct LAN kiosk connections (wall photo frame).
 const tiles = [];
-const livePlayers = new Map();
 const watching = () => document.body.dataset.view === "cameras";
 function cams() {
   $("cams").classList.toggle("none", tiles.every(t => t.hidden));
 }
 function stop(t) {
-  const v = t.querySelector("video");
-  const p = livePlayers.get(v);
-  if (p) { livePlayers.delete(v); p.stop(); }
-  v.srcObject = null;
-  v.removeAttribute("src");
-  v.load();
+  HobPlayer.stop(t.querySelector("video"));
 }
 function start(t) {
-  stop(t);
   const v = t.querySelector("video");
   const id = t.dataset.id;
   const mp4Url = "/api/v1/cameras/" + encodeURIComponent(id) + "/live.mp4?t=" + Date.now();
-  const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${wsProto}//${location.host}/live/ws?src=${encodeURIComponent(id + "_sub")}`;
-  let stopped = false, ws = null, pc = null, ms = null, sb = null, objUrl = null, timer = 0;
-  const clean = () => {
-    clearTimeout(timer);
-    if (pc) { try { pc.close(); } catch {} pc = null; }
-    if (ws) { try { ws.onclose = ws.onerror = ws.onmessage = null; ws.close(); } catch {} ws = null; }
-    if (objUrl) { URL.revokeObjectURL(objUrl); objUrl = null; }
-    ms = null; sb = null;
-  };
-  livePlayers.set(v, { stop() { stopped = true; clean(); } });
-  const fallbackMp4 = () => {
-    if (stopped) return;
-    clean();
-    v.srcObject = null;
-    v.src = mp4Url;
-    v.play().catch(() => {});
-  };
-  const startMse = () => {
-    if (stopped) return;
-    clean();
-    const MS = window.ManagedMediaSource || window.MediaSource;
-    if (!MS) return fallbackMp4();
-    ms = new MS();
-    objUrl = URL.createObjectURL(ms);
-    v.srcObject = null;
-    v.src = objUrl;
-    const q = [];
-    const flush = () => {
-      if (stopped || !sb || sb.updating || !q.length) return;
-      try { sb.appendBuffer(q.shift()); } catch { q.length = 0; }
-      if (v.buffered.length) {
-        const end = v.buffered.end(v.buffered.length - 1);
-        if (end - v.currentTime > 1.5) v.currentTime = end - 0.2;
-      }
-    };
-    ms.addEventListener("sourceopen", () => {
-      if (stopped) return;
-      ws = new WebSocket(wsUrl);
-      ws.binaryType = "arraybuffer";
-      ws.onopen = () => {
-        const codecs = ['video/mp4; codecs="avc1.640029"', 'video/mp4; codecs="avc1.42E01E"', 'audio/mp4; codecs="mp4a.40.2"']
-          .filter(c => MS.isTypeSupported(c)).join(",");
-        ws.send(JSON.stringify({ type: "mse", value: codecs }));
-      };
-      ws.onmessage = ev => {
-        if (stopped) return;
-        if (typeof ev.data === "string") {
-          let m; try { m = JSON.parse(ev.data); } catch { return; }
-          if (m.type === "mse" && m.value && !sb) {
-            try { sb = ms.addSourceBuffer(m.value); sb.mode = "segments"; sb.addEventListener("updateend", flush); } catch { fallbackMp4(); }
-          }
-        } else if (sb) {
-          q.push(ev.data);
-          if (q.length > 30) q.splice(0, q.length - 10);
-          flush();
-          if (v.paused) v.play().catch(() => {});
-        }
-      };
-      ws.onerror = fallbackMp4;
-    }, { once: true });
-    timer = setTimeout(() => { if (!stopped && v.readyState < 2) fallbackMp4(); }, 3000);
-  };
-  if (location.protocol !== "https:" || !window.RTCPeerConnection) return fallbackMp4();
-  try {
-    pc = new RTCPeerConnection({ iceServers: [] });
-    const remote = new MediaStream();
-    v.srcObject = remote;
-    pc.ontrack = ev => { if (!stopped) { remote.addTrack(ev.track); v.play().catch(() => {}); } };
-    pc.addTransceiver("video", { direction: "recvonly" });
-    pc.addTransceiver("audio", { direction: "recvonly" });
-    ws = new WebSocket(wsUrl);
-    ws.onopen = async () => {
-      if (stopped || !pc) return;
-      try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        ws.send(JSON.stringify({ type: "webrtc/offer", value: offer.sdp }));
-      } catch { startMse(); }
-    };
-    pc.onicecandidate = ev => {
-      if (!stopped && ws && ws.readyState === 1 && ev.candidate && ev.candidate.candidate) {
-        ws.send(JSON.stringify({ type: "webrtc/candidate", value: ev.candidate.candidate }));
-      }
-    };
-    ws.onmessage = async ev => {
-      if (stopped || !pc || typeof ev.data !== "string") return;
-      let m; try { m = JSON.parse(ev.data); } catch { return; }
-      try {
-        if (m.type === "webrtc/answer") await pc.setRemoteDescription({ type: "answer", sdp: m.value });
-        else if (m.type === "webrtc/candidate" && m.value) await pc.addIceCandidate({ candidate: m.value, sdpMid: "0" });
-        else if (m.type === "error") startMse();
-      } catch {}
-    };
-    ws.onerror = startMse;
-    pc.oniceconnectionstatechange = () => {
-      if (!stopped && pc && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected")) startMse();
-    };
-    timer = setTimeout(() => { if (!stopped && v.readyState < 2) startMse(); }, 2400);
-  } catch { startMse(); }
+  const wsUrl = location.protocol === "https:"
+    ? `wss://${location.host}/live/ws?src=${encodeURIComponent(id + "_sub")}`
+    : null;
+  HobPlayer.start(v, { wsUrl, mp4Url, tryMseOnNoWebRtc: false, mseTimeoutMs: 3000 });
 }
 function lost(t) {
   const v = t.querySelector("video");

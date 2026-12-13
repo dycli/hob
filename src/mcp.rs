@@ -211,9 +211,11 @@ fn resources(app: &App) -> Vec<Value> {
 
 fn read(app: &App, params: &Value) -> Result<Value, (i64, String)> {
     let uri = params["uri"].as_str().unwrap_or_default();
-    let html = match uri {
-        OVERVIEW => include_str!("ui/overview.html"),
-        CAMERAS if app.cameras.is_some() => include_str!("ui/cameras.html"),
+    let html: std::borrow::Cow<'static, str> = match uri {
+        OVERVIEW => std::borrow::Cow::Borrowed(include_str!("ui/overview.html")),
+        CAMERAS if app.cameras.is_some() => std::borrow::Cow::Owned(
+            include_str!("ui/cameras.html").replace("/*HOB_PLAYER*/", include_str!("ui/player.js")),
+        ),
         _ => return Err((-32002, format!("no resource {uri}"))),
     };
     // The cards load pictures and video (and WebRTC/MSE websockets) from hob's
