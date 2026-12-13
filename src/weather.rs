@@ -19,6 +19,8 @@ use crate::core::{Cached, Fault, Health};
 const FRESH: Duration = Duration::from_secs(600);
 /// Station locations and radar metadata change rarely; refresh daily.
 const STATIC_FRESH: Duration = Duration::from_secs(86_400);
+/// Cap negative caching of static metadata so transient NWS failures recover quickly.
+const STATIC_NEG_FRESH: Duration = Duration::from_secs(300);
 
 const DAYS: u32 = 16;
 const HOURS: u32 = 72;
@@ -531,29 +533,45 @@ impl Weather {
 
         // Best-effort U.S. NOAA/NWS enrichment: nearest ASOS/AWOS stations,
         // live station readings, NEXRAD radar site, and active weather alerts.
-        if let Some(meta) = self.load_nws_static() {
-            let nearest = meta
-                .stations
-                .iter()
-                .enumerate()
-                .map(|(idx, s)| {
-                    if idx < LIVE_OBS_STATIONS {
-                        self.enrich_station(s)
-                    } else {
-                        StationReading::from_meta(s)
-                    }
-                })
-                .collect();
-            report.stations = Some(StationsInfo {
-                city: meta.city,
-                state: meta.state,
-                office: meta.office,
-                grid: meta.grid,
-                radar: meta.radar,
-                nearest,
+        // Alerts run independently of static metadata so a transient metadata
+        // error cannot suppress severe weather alerts.
+        let (stations, alerts) = std::thread::scope(|s| {
+            let alerts_handle = s.spawn(|| self.fetch_alerts());
+            let stations = self.load_nws_static().map(|meta| {
+                let live_count = meta.stations.len().min(LIVE_OBS_STATIONS);
+                let mut nearest: Vec<StationReading> = std::thread::scope(|st_scope| {
+                    let live_handles: Vec<_> = meta.stations[..live_count]
+                        .iter()
+                        .map(|st| st_scope.spawn(move || self.enrich_station(st)))
+                        .collect();
+                    live_handles
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, h)| {
+                            h.join()
+                                .unwrap_or_else(|_| StationReading::from_meta(&meta.stations[i]))
+                        })
+                        .collect()
+                });
+                nearest.extend(
+                    meta.stations[live_count..]
+                        .iter()
+                        .map(StationReading::from_meta),
+                );
+                StationsInfo {
+                    city: meta.city,
+                    state: meta.state,
+                    office: meta.office,
+                    grid: meta.grid,
+                    radar: meta.radar,
+                    nearest,
+                }
             });
-            report.alerts = self.fetch_alerts();
-        }
+            let alerts = alerts_handle.join().unwrap_or_default();
+            (stations, alerts)
+        });
+        report.stations = stations;
+        report.alerts = alerts;
 
         Ok(report)
     }
@@ -561,9 +579,15 @@ impl Weather {
     fn load_nws_static(&self) -> Option<NwsStatic> {
         if let Ok(guard) = self.nws_static.lock()
             && let Some((at, ref val)) = *guard
-            && at.elapsed() < STATIC_FRESH
         {
-            return val.clone();
+            let ttl = if val.is_some() {
+                STATIC_FRESH
+            } else {
+                STATIC_NEG_FRESH
+            };
+            if at.elapsed() < ttl {
+                return val.clone();
+            }
         }
 
         let fetched = self.fetch_nws_static();

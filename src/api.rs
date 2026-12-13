@@ -82,6 +82,9 @@ pub fn route(app: &Arc<App>, req: &Request) -> Response {
 }
 
 fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
+    if req.method == "POST" && !req.same_origin(app.public.as_deref()) {
+        return Response::empty(403);
+    }
     let get = req.method == "GET" || req.method == "HEAD";
     let cams = || app.cameras.as_ref().ok_or_else(|| absent("cameras"));
     match (req.method.as_str(), parts) {

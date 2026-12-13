@@ -15,7 +15,8 @@ pub struct Request {
     pub path: String,
     query: Vec<(String, String)>,
     /// A browser names its page; MCP clients send no Origin.
-    pub origin: bool,
+    pub origin: Option<String>,
+    pub host: Option<String>,
     pub peer: Option<IpAddr>,
     pub body: Vec<u8>,
 }
@@ -33,26 +34,52 @@ impl Request {
                 .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
                 .map(|h| h.value.as_str().to_owned())
         };
-        let origin = header("Origin").is_some();
+        let origin = header("Origin");
+        let host = header("Host");
         let mut body = Vec::new();
         if let Err(e) = r.as_reader().take(MOST).read_to_end(&mut body) {
             eprintln!("request body: {e}");
         }
         Request {
             method: r.method().as_str().to_owned(),
-            path: decode(path),
+            path: decode_path(path),
             query: query
                 .split('&')
                 .filter(|p| !p.is_empty())
                 .map(|p| {
                     let (k, v) = p.split_once('=').unwrap_or((p, ""));
-                    (decode(k), decode(v))
+                    (decode_query(k), decode_query(v))
                 })
                 .collect(),
             origin,
+            host,
             peer: r.remote_addr().map(|a| a.ip()),
             body,
         }
+    }
+
+    /// Whether a browser `Origin` header matches this request's `Host` or the
+    /// configured public URL. Requests without `Origin` are allowed.
+    pub fn same_origin(&self, public: Option<&str>) -> bool {
+        let Some(origin) = self.origin.as_deref() else {
+            return true;
+        };
+        let origin = origin.trim_end_matches('/');
+        if let Some(pub_url) = public
+            && origin.eq_ignore_ascii_case(pub_url.trim_end_matches('/'))
+        {
+            return true;
+        }
+        let Some(host) = self.host.as_deref() else {
+            return false;
+        };
+        let Some(authority) = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+        else {
+            return false;
+        };
+        !authority.contains('/') && authority.eq_ignore_ascii_case(host)
     }
 
     pub fn query(&self, key: &str) -> Option<&str> {
@@ -67,8 +94,17 @@ impl Request {
     }
 }
 
-/// Percent-decoding, `+` as a space, as forms and query strings use.
-fn decode(s: &str) -> String {
+/// Percent-decoding for RFC 3986 URL paths (`+` remains literal `+`).
+fn decode_path(s: &str) -> String {
+    decode(s, false)
+}
+
+/// Percent-decoding for query strings (`+` decodes as space).
+fn decode_query(s: &str) -> String {
+    decode(s, true)
+}
+
+fn decode(s: &str, plus_as_space: bool) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -87,7 +123,7 @@ fn decode(s: &str) -> String {
                     None => out.push(b'%'),
                 }
             }
-            b'+' => out.push(b' '),
+            b'+' if plus_as_space => out.push(b' '),
             c => out.push(c),
         }
         i += 1;
@@ -185,9 +221,42 @@ mod tests {
 
     #[test]
     fn decoding_reads_escapes_and_plus() {
-        assert_eq!(decode("a%20b+c"), "a b c");
-        assert_eq!(decode("%E2%9C%93"), "✓");
-        assert_eq!(decode("50%"), "50%");
-        assert_eq!(decode("%zz"), "%zz");
+        assert_eq!(decode_path("a%20b+c"), "a b+c");
+        assert_eq!(decode_query("a%20b+c"), "a b c");
+        assert_eq!(decode_path("%E2%9C%93"), "✓");
+        assert_eq!(decode_path("50%"), "50%");
+        assert_eq!(decode_path("%zz"), "%zz");
+    }
+
+    #[test]
+    fn same_origin_blocks_cross_origin_requests() {
+        let make = |origin: Option<&str>, host: Option<&str>| Request {
+            method: "POST".into(),
+            path: "/api/v1/cameras/cam/turn/left".into(),
+            query: Vec::new(),
+            origin: origin.map(str::to_owned),
+            host: host.map(str::to_owned),
+            peer: None,
+            body: Vec::new(),
+        };
+        assert!(make(None, Some("home.su.is")).same_origin(Some("https://home.su.is")));
+        assert!(
+            make(Some("https://home.su.is"), Some("home.su.is"))
+                .same_origin(Some("https://home.su.is"))
+        );
+        assert!(
+            make(Some("https://home.su.is"), Some("127.0.0.1:8970"))
+                .same_origin(Some("https://home.su.is"))
+        );
+        assert!(make(Some("http://127.0.0.1:8970"), Some("127.0.0.1:8970")).same_origin(None));
+        assert!(
+            !make(Some("https://evil.example"), Some("home.su.is"))
+                .same_origin(Some("https://home.su.is"))
+        );
+        assert!(!make(Some("null"), Some("home.su.is")).same_origin(Some("https://home.su.is")));
+        assert!(
+            !make(Some("https://home.su.is@evil.example"), Some("home.su.is"))
+                .same_origin(Some("https://home.su.is"))
+        );
     }
 }

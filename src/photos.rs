@@ -7,8 +7,11 @@
 //! stalls the frame's slideshow. Each is shrunk once to fit 1080×1920
 //! either way round and kept on disk.
 
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -28,12 +31,19 @@ const FRESH: Duration = Duration::from_secs(600);
 /// Immich's largest search page.
 const PAGE: u32 = 1000;
 
+static PART_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct AlbumIds {
+    ordered: Vec<String>,
+    set: HashSet<String>,
+}
+
 pub struct Photos {
     base: String,
     key: String,
     album: String,
     agent: ureq::Agent,
-    listing: Cached<Vec<String>>,
+    listing: Cached<Arc<AlbumIds>>,
     store: Option<Store>,
 }
 
@@ -78,20 +88,28 @@ impl Photos {
         }
     }
 
+    fn album_ids(&self) -> Result<Arc<AlbumIds>, Fault> {
+        self.listing.get(|| {
+            let ordered = self.list()?;
+            let set: HashSet<String> = ordered.iter().cloned().collect();
+            if let Some(store) = &self.store {
+                store.keep(&set);
+            }
+            Ok(Arc::new(AlbumIds { ordered, set }))
+        })
+    }
+
     /// The album's image ids, oldest page first as Immich returns them.
     pub fn ids(&self) -> Result<Vec<String>, Fault> {
-        self.listing.get(|| {
-            let ids = self.list()?;
-            if let Some(store) = &self.store {
-                store.keep(&ids);
-            }
-            Ok(ids)
-        })
+        Ok(self.album_ids()?.ordered.clone())
     }
 
     /// One photo as JPEG no larger than the screen.
     pub fn picture(&self, id: &str) -> Result<Vec<u8>, Fault> {
         if !is_id(id) {
+            return Err(Fault::Unknown(format!("no photo {id:?}")));
+        }
+        if !self.album_ids()?.set.contains(id) {
             return Err(Fault::Unknown(format!("no photo {id:?}")));
         }
         if let Some(bytes) = self.store.as_ref().and_then(|s| s.get(id)) {
@@ -228,23 +246,30 @@ impl Store {
 
     /// Written aside and renamed, so a reader never sees half a photo.
     fn put(&self, id: &str, bytes: &[u8]) {
-        let part = self.dir.join(format!("{id}.part"));
+        let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
+        let part = self
+            .dir
+            .join(format!("{id}.{}.{seq}.part", std::process::id()));
         if let Err(e) =
             std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, self.path(id)))
         {
+            let _ = std::fs::remove_file(&part);
             eprintln!("photo store {id}: {e}");
         }
     }
 
     /// Drops photos no longer in the album.
-    fn keep(&self, ids: &[String]) {
+    fn keep(&self, ids: &HashSet<String>) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jpg") {
+                continue;
+            }
             let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if !ids.iter().any(|k| k == id)
+            if !ids.contains(id)
                 && let Err(e) = std::fs::remove_file(&path)
             {
                 eprintln!("photo store {}: {e}", path.display());
@@ -305,5 +330,50 @@ mod tests {
         let ids: Vec<_> = s.assets.items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
         assert_eq!(s.assets.next.as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn picture_checks_album_membership_and_store_prunes_stale_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "hob-photos-test-{}-{}",
+            std::process::id(),
+            PART_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let allowed = "0b6e5f0e-3c1a-4d2b-9f8e-7a6b5c4d3e2f";
+        let outside = "11111111-2222-3333-4444-555555555555";
+        let photos = Photos::new(
+            "http://127.0.0.1:1",
+            "key".into(),
+            "Family".into(),
+            Some(dir.to_str().unwrap()),
+        );
+        let sample = jpeg(100, 100);
+        photos.store.as_ref().unwrap().put(allowed, &sample);
+        photos.store.as_ref().unwrap().put(outside, &sample);
+        // Seed the cached album listing without hitting Immich.
+        let set: HashSet<String> = [allowed.to_owned()].into_iter().collect();
+        photos
+            .listing
+            .get(|| {
+                Ok(Arc::new(AlbumIds {
+                    ordered: vec![allowed.to_owned()],
+                    set: set.clone(),
+                }))
+            })
+            .unwrap();
+
+        assert_eq!(photos.picture(allowed).unwrap(), sample);
+        assert!(matches!(photos.picture(outside), Err(Fault::Unknown(_))));
+
+        // Store::keep removes stale .jpg files while leaving active .part files untouched.
+        let inflight = dir.join("inflight.1.0.part");
+        std::fs::write(&inflight, b"partial").unwrap();
+        photos.store.as_ref().unwrap().keep(&set);
+        assert!(photos.store.as_ref().unwrap().path(allowed).exists());
+        assert!(!photos.store.as_ref().unwrap().path(outside).exists());
+        assert!(inflight.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -224,10 +224,36 @@ impl Calendar {
             r#"<?xml version="1.0" encoding="utf-8"?><C:calendar-query xmlns:D="DAV:" xmlns:C="{CAL}"><D:prop><C:calendar-data><C:expand start="{from}" end="{to}"/></C:calendar-data></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:time-range start="{from}" end="{to}"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>"#
         );
         let mut found = Vec::new();
+        let mut ok_accounts = 0usize;
+        let mut last_err: Option<String> = None;
         for account in &self.accounts {
-            for (name, url) in self.collections(account)? {
-                let xml = self.call(account, "REPORT", &url, "1", &body)?;
-                let doc = parse(&xml)?;
+            let collections = match self.collections(account) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("caldav {}: {e}", account.url);
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let mut account_ok = collections.is_empty();
+            for (name, url) in collections {
+                let xml = match self.call(account, "REPORT", &url, "1", &body) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        eprintln!("caldav {url}: {e}");
+                        last_err = Some(e);
+                        continue;
+                    }
+                };
+                let doc = match parse(&xml) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("caldav {url}: {e}");
+                        last_err = Some(e);
+                        continue;
+                    }
+                };
+                account_ok = true;
                 for (_, node) in responses(&doc) {
                     let Some(ics) = text_in(node, CAL, "calendar-data") else {
                         continue;
@@ -235,6 +261,12 @@ impl Calendar {
                     found.extend(vevents(&ics).iter().filter_map(|e| self.event(e, &name)));
                 }
             }
+            if account_ok {
+                ok_accounts += 1;
+            }
+        }
+        if !self.accounts.is_empty() && ok_accounts == 0 {
+            return Err(last_err.unwrap_or_else(|| "caldav: all accounts failed".to_owned()));
         }
         found.sort_by(|a, b| a.start.cmp(&b.start));
         found.dedup();
@@ -310,12 +342,21 @@ fn label(href: &str, node: Node) -> String {
         })
 }
 
-/// An href against its base: absolute as is, a path on the base's host.
+/// An href against its base: absolute as is, root-relative on the base's
+/// host, or relative to the base's directory.
 fn join(base: &str, href: &str) -> String {
     if href.starts_with("http://") || href.starts_with("https://") {
         return href.to_owned();
     }
-    format!("{}{href}", origin(base))
+    if href.starts_with('/') {
+        return format!("{}{href}", origin(base));
+    }
+    let base = base.split(['?', '#']).next().unwrap_or(base);
+    let scheme_end = base.find("://").map_or(0, |i| i + 3);
+    match base[scheme_end..].rfind('/') {
+        Some(rel) => format!("{}{href}", &base[..scheme_end + rel + 1]),
+        None => format!("{}/{href}", origin(base)),
+    }
 }
 
 /// `https://host` of a URL, without path or trailing slash.
@@ -377,14 +418,20 @@ fn prop(line: &str) -> Option<Prop> {
 fn vevents(ics: &str) -> Vec<Vec<Prop>> {
     let mut events = Vec::new();
     let mut current: Option<Vec<Prop>> = None;
-    let mut nested = 0;
+    let mut nested: usize = 0;
     for line in unfold(ics) {
         let upper = line.to_ascii_uppercase();
         match (upper.as_str(), &mut current) {
-            ("BEGIN:VEVENT", _) => current = Some(Vec::new()),
-            ("END:VEVENT", Some(_)) => events.push(current.take().unwrap_or_default()),
+            ("BEGIN:VEVENT", _) => {
+                current = Some(Vec::new());
+                nested = 0;
+            }
+            ("END:VEVENT", Some(_)) => {
+                events.push(current.take().unwrap_or_default());
+                nested = 0;
+            }
             (l, Some(_)) if l.starts_with("BEGIN:") => nested += 1,
-            (l, Some(_)) if l.starts_with("END:") => nested -= 1,
+            (l, Some(_)) if l.starts_with("END:") => nested = nested.saturating_sub(1),
             (_, Some(props)) if nested == 0 => props.extend(prop(&line)),
             _ => {}
         }
@@ -475,5 +522,41 @@ mod tests {
                 "https://dav.example/cal/home/".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn join_handles_relative_and_root_relative_hrefs() {
+        assert_eq!(
+            join("https://dav.example/cal/", "/cal/home/"),
+            "https://dav.example/cal/home/"
+        );
+        assert_eq!(
+            join("https://dav.example/cal/", "home/"),
+            "https://dav.example/cal/home/"
+        );
+        assert_eq!(
+            join("https://dav.example/cal/index", "home/"),
+            "https://dav.example/cal/home/"
+        );
+        assert_eq!(
+            join("https://dav.example", "cal/home/"),
+            "https://dav.example/cal/home/"
+        );
+        assert_eq!(
+            join("https://dav.example/cal/", "https://other.example/x"),
+            "https://other.example/x"
+        );
+    }
+
+    #[test]
+    fn vevents_saturates_unmatched_nested_end() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEND:VALARM\r\nDTSTART:20261016T220000Z\r\nSUMMARY:Still parsed\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let cal = Calendar::new("[]", "Europe/London").unwrap();
+        let events: Vec<Event> = vevents(ics)
+            .iter()
+            .filter_map(|e| cal.event(e, "Home"))
+            .collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].summary, "Still parsed");
     }
 }

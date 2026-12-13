@@ -11,9 +11,11 @@
 //! serves the live view; Frigate's websocket turns the cameras that turn.
 //! Only the cameras configured here are shown, whatever else Frigate has.
 
+use std::collections::HashMap;
 use std::io::Read;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -115,12 +117,16 @@ pub struct Stream {
 /// connection cannot leave a camera turning.
 pub const NUDGE: Duration = Duration::from_millis(500);
 
+const PTZ_TIMEOUT: Duration = Duration::from_secs(3);
+const PTZ_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+const PTZ_DRAIN_MAX_FRAMES: usize = 8;
+
 pub struct Cameras {
     list: Vec<Camera>,
     go2rtc: String,
     frigate: String,
-    /// Bumped by each move, so only the latest move's timer stops the camera.
-    moves: AtomicU64,
+    /// Bumped per camera by each move, so only that camera's latest timer stops it.
+    moves: HashMap<String, AtomicU64>,
     /// For answers that end: lists, pictures.
     agent: ureq::Agent,
     /// Connects with a timeout but reads forever: a live stream never ends.
@@ -141,11 +147,16 @@ pub fn is_event_id(s: &str) -> bool {
 impl Cameras {
     /// `list` as JSON, go2rtc's API and Frigate's (both on loopback).
     pub fn new(list: &str, go2rtc: &str, frigate: &str) -> Result<Self, String> {
+        let list: Vec<Camera> = serde_json::from_str(list).map_err(|e| format!("cameras: {e}"))?;
+        let moves = list
+            .iter()
+            .map(|c| (c.id.clone(), AtomicU64::new(0)))
+            .collect();
         Ok(Cameras {
-            list: serde_json::from_str(list).map_err(|e| format!("cameras: {e}"))?,
+            list,
             go2rtc: go2rtc.trim_end_matches('/').to_owned(),
             frigate: frigate.trim_end_matches('/').to_owned(),
-            moves: AtomicU64::new(0),
+            moves,
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(30)))
                 .build()
@@ -365,6 +376,18 @@ impl Cameras {
         Ok(s)
     }
 
+    fn bump_move(&self, id: &str) -> u64 {
+        self.moves
+            .get(id)
+            .map_or(0, |m| m.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    fn is_latest_move(&self, id: &str, seq: u64) -> bool {
+        self.moves
+            .get(id)
+            .is_some_and(|m| m.load(Ordering::SeqCst) == seq)
+    }
+
     /// Starts a move and returns its number, which `stop` takes after
     /// NUDGE. Frigate has no HTTP route for continuous moves, so this is
     /// its websocket, as its own UI sends them.
@@ -373,14 +396,14 @@ impl Cameras {
         if !c.turns {
             return Err(Fault::Invalid(format!("camera {id:?} does not turn")));
         }
-        let this = self.moves.fetch_add(1, Ordering::SeqCst) + 1;
+        let this = self.bump_move(id);
         self.upstream(ptz(&self.websocket(), id, way.command()))?;
         Ok(this)
     }
 
     /// Stops the camera, unless a later move has started since `this`.
     pub fn stop(&self, id: &str, this: u64) -> Result<(), String> {
-        if self.moves.load(Ordering::SeqCst) != this {
+        if !self.is_latest_move(id, this) {
             return Ok(());
         }
         ptz(&self.websocket(), id, "STOP")
@@ -393,7 +416,7 @@ impl Cameras {
         if !c.turns {
             return Err(Fault::Invalid(format!("camera {id:?} does not turn")));
         }
-        self.moves.fetch_add(1, Ordering::SeqCst);
+        self.bump_move(id);
         self.upstream(ptz(&self.websocket(), id, "STOP"))
     }
 
@@ -457,15 +480,79 @@ fn stream(r: ureq::http::Response<ureq::Body>, kind: &str) -> Stream {
     }
 }
 
+/// Extracts `host:port` for TCP connection from a `ws://` or `wss://` URL.
+fn ws_addr(url: &str) -> Result<String, String> {
+    let (default_port, rest) = if let Some(r) = url.strip_prefix("ws://") {
+        (80u16, r)
+    } else if let Some(r) = url.strip_prefix("wss://") {
+        (443u16, r)
+    } else {
+        return Err(format!("frigate: unsupported websocket url {url:?}"));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if host_port.is_empty() {
+        return Err(format!("frigate: missing host in {url:?}"));
+    }
+    if host_port.starts_with('[') {
+        if host_port.contains("]:") {
+            Ok(host_port.to_owned())
+        } else {
+            Ok(format!("{host_port}:{default_port}"))
+        }
+    } else if host_port.contains(':') {
+        Ok(host_port.to_owned())
+    } else {
+        Ok(format!("{host_port}:{default_port}"))
+    }
+}
+
 /// Sends Frigate one PTZ command for a camera over its websocket.
 fn ptz(url: &str, camera: &str, command: &str) -> Result<(), String> {
-    let (mut ws, _) = tungstenite::connect(url).map_err(|e| format!("frigate: {e}"))?;
+    let addr = ws_addr(url)?;
+    let addrs: Vec<_> = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("frigate: {e}"))?
+        .collect();
+    let mut stream = None;
+    let mut last_err = None;
+    for sock in addrs {
+        match TcpStream::connect_timeout(&sock, PTZ_TIMEOUT) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let stream = stream.ok_or_else(|| {
+        format!(
+            "frigate: {}",
+            last_err.map_or_else(|| "no address resolved".to_owned(), |e| e.to_string())
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(PTZ_TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(PTZ_TIMEOUT)))
+        .map_err(|e| format!("frigate: {e}"))?;
+
+    let (mut ws, _) = tungstenite::client(url, stream).map_err(|e| format!("frigate: {e}"))?;
     let msg = json!({ "topic": format!("{camera}/ptz"), "payload": command, "retain": false });
     ws.send(tungstenite::Message::text(msg.to_string()))
         .and_then(|()| ws.close(None))
         .map_err(|e| format!("frigate: {e}"))?;
-    // Read until Frigate answers the close, so the command is not cut off.
-    while ws.read().is_ok() {}
+    // Drain briefly until Frigate answers the close, capped so a stalled socket cannot hang.
+    let _ = ws.get_ref().set_read_timeout(Some(PTZ_DRAIN_TIMEOUT));
+    let deadline = Instant::now() + PTZ_DRAIN_TIMEOUT;
+    for _ in 0..PTZ_DRAIN_MAX_FRAMES {
+        if Instant::now() >= deadline {
+            break;
+        }
+        match ws.read() {
+            Ok(tungstenite::Message::Close(_)) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
     Ok(())
 }
 
@@ -514,5 +601,41 @@ mod tests {
         assert_eq!(s.motion, 42);
         assert_eq!(s.objects, 2);
         assert!(segment(&json!({"start_time": 10.0, "end_time": 5.0})).is_none());
+    }
+
+    #[test]
+    fn move_counters_are_independent_per_camera() {
+        let cams = Cameras::new(
+            r#"[{"id":"cam-a","name":"A","turns":true},{"id":"cam-b","name":"B","turns":true}]"#,
+            "http://127.0.0.1:1984",
+            "http://127.0.0.1:5000",
+        )
+        .unwrap();
+        let a1 = cams.bump_move("cam-a");
+        assert!(cams.is_latest_move("cam-a", a1));
+
+        // Turning cam-b must not supersede cam-a's pending stop.
+        let b1 = cams.bump_move("cam-b");
+        assert!(cams.is_latest_move("cam-a", a1));
+        assert!(cams.is_latest_move("cam-b", b1));
+
+        // A second move on cam-a supersedes cam-a's first move without affecting cam-b.
+        let a2 = cams.bump_move("cam-a");
+        assert!(!cams.is_latest_move("cam-a", a1));
+        assert!(cams.is_latest_move("cam-a", a2));
+        assert!(cams.is_latest_move("cam-b", b1));
+
+        // Unknown camera id never matches.
+        assert!(!cams.is_latest_move("cam-c", 0));
+    }
+
+    #[test]
+    fn ws_addr_extracts_host_and_port() {
+        assert_eq!(ws_addr("ws://127.0.0.1:5000/ws").unwrap(), "127.0.0.1:5000");
+        assert_eq!(ws_addr("ws://frigate/ws").unwrap(), "frigate:80");
+        assert_eq!(ws_addr("wss://frigate/ws").unwrap(), "frigate:443");
+        assert_eq!(ws_addr("ws://[::1]:5000/ws").unwrap(), "[::1]:5000");
+        assert_eq!(ws_addr("ws://[::1]/ws").unwrap(), "[::1]:80");
+        assert!(ws_addr("http://127.0.0.1:5000/ws").is_err());
     }
 }

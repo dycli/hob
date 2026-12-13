@@ -43,6 +43,8 @@ mod mcp;
 mod photos;
 mod weather;
 
+use std::net::TcpListener;
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
 use air::Air;
@@ -105,6 +107,47 @@ fn end_on_signals() {
     }
 }
 
+/// Applies write timeout and keepalive options to the listening socket so
+/// accepted client TcpStreams inherit them (bounding stalled client writes).
+/// SO_RCVTIMEO is intentionally not set on the listener because accept(2)
+/// obeys it on Linux and tiny_http exits its accept loop on EAGAIN.
+fn configure_listener(listener: &TcpListener) {
+    let fd = listener.as_raw_fd();
+    let tv = libc::timeval {
+        tv_sec: 30,
+        tv_usec: 0,
+    };
+    let on: libc::c_int = 1;
+    // SAFETY: fd is a live socket descriptor and pointers match the option value types.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDTIMEO,
+            (&raw const tv).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        );
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_KEEPALIVE,
+            (&raw const on).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let user_timeout_ms: libc::c_uint = 30_000;
+            libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_USER_TIMEOUT,
+                (&raw const user_timeout_ms).cast(),
+                std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
+            );
+        }
+    }
+}
+
 fn main() {
     end_on_signals();
     let zone_name = env("HOB_TZ");
@@ -133,7 +176,10 @@ fn main() {
     });
 
     let listen = env("HOB_LISTEN");
-    let server = tiny_http::Server::http(&listen).unwrap_or_else(|e| panic!("{listen}: {e}"));
+    let listener = TcpListener::bind(&listen).unwrap_or_else(|e| panic!("{listen}: {e}"));
+    configure_listener(&listener);
+    let server = tiny_http::Server::from_listener(listener, None)
+        .unwrap_or_else(|e| panic!("{listen}: {e}"));
     for mut request in server.incoming_requests() {
         let app = app.clone();
         std::thread::spawn(move || {
