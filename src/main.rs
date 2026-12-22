@@ -58,11 +58,11 @@ use weather::Weather;
 pub struct App {
     pub zone: chrono_tz::Tz,
     pub public: Option<String>,
-    pub photos: Option<Photos>,
-    pub weather: Option<Weather>,
-    pub air: Option<Air>,
-    pub calendar: Option<Calendar>,
-    pub cameras: Option<Cameras>,
+    pub photos: Option<Arc<Photos>>,
+    pub weather: Option<Arc<Weather>>,
+    pub air: Option<Arc<Air>>,
+    pub calendar: Option<Arc<Calendar>>,
+    pub cameras: Option<Arc<Cameras>>,
     /// When this server started; a screen that sees it change reloads, so
     /// a deploy reaches the wall without anyone touching the frame.
     pub boot: u64,
@@ -71,11 +71,11 @@ pub struct App {
 impl App {
     pub fn health(&self) -> Vec<Health> {
         let mut h = Vec::new();
-        h.extend(self.photos.as_ref().map(Photos::health));
-        h.extend(self.weather.as_ref().map(Weather::health));
-        h.extend(self.air.as_ref().map(Air::health));
-        h.extend(self.calendar.as_ref().map(Calendar::health));
-        h.extend(self.cameras.as_ref().map(Cameras::health));
+        h.extend(self.photos.as_deref().map(Photos::health));
+        h.extend(self.weather.as_deref().map(Weather::health));
+        h.extend(self.air.as_deref().map(Air::health));
+        h.extend(self.calendar.as_deref().map(Calendar::health));
+        h.extend(self.cameras.as_deref().map(Cameras::health));
         h
     }
 }
@@ -134,6 +134,13 @@ fn configure_listener(listener: &TcpListener) {
             (&raw const on).cast(),
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
         );
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_NODELAY,
+            (&raw const on).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
         #[cfg(target_os = "linux")]
         {
             let user_timeout_ms: libc::c_uint = 30_000;
@@ -156,24 +163,60 @@ fn main() {
         zone,
         public: optional("HOB_PUBLIC").map(|p| p.trim_end_matches('/').to_owned()),
         photos: optional("HOB_IMMICH").map(|base| {
-            Photos::new(
+            Arc::new(Photos::new(
                 &base,
                 file(&env("HOB_IMMICH_KEY_FILE")).trim().to_owned(),
                 env("HOB_ALBUM"),
                 optional("CACHE_DIRECTORY").as_deref(),
-            )
+            ))
         }),
         weather: optional("HOB_WEATHER")
-            .map(|p| Weather::new(&p, &zone_name).unwrap_or_else(|e| panic!("{e}"))),
-        air: optional("HOB_AIR").map(|host| Air::new(&host)),
-        calendar: optional("HOB_CALDAV_FILE")
-            .map(|f| Calendar::new(&file(&f), &zone_name).unwrap_or_else(|e| panic!("{e}"))),
+            .map(|p| Arc::new(Weather::new(&p, &zone_name).unwrap_or_else(|e| panic!("{e}")))),
+        air: optional("HOB_AIR").map(|host| Arc::new(Air::new(&host))),
+        calendar: optional("HOB_CALDAV_FILE").map(|f| {
+            Arc::new(Calendar::new(&file(&f), &zone_name).unwrap_or_else(|e| panic!("{e}")))
+        }),
         cameras: optional("HOB_CAMERAS").map(|list| {
-            Cameras::new(&list, &env("HOB_GO2RTC"), &env("HOB_FRIGATE"))
-                .unwrap_or_else(|e| panic!("{e}"))
+            Arc::new(
+                Cameras::new(&list, &env("HOB_GO2RTC"), &env("HOB_FRIGATE"))
+                    .unwrap_or_else(|e| panic!("{e}")),
+            )
         }),
         boot: core::unix(),
     });
+
+    // Warm all caches + persistent PTZ WebSocket in parallel on boot so the
+    // very first browser load hits hot RAM instead of waiting on upstreams.
+    {
+        let warm = app.clone();
+        std::thread::spawn(move || {
+            std::thread::scope(|s| {
+                if let Some(c) = &warm.cameras {
+                    s.spawn(|| c.warm());
+                }
+                if let Some(w) = &warm.weather {
+                    s.spawn(|| {
+                        let _ = w.report();
+                    });
+                }
+                if let Some(a) = &warm.air {
+                    s.spawn(|| {
+                        let _ = a.reading();
+                    });
+                }
+                if let Some(cal) = &warm.calendar {
+                    s.spawn(|| {
+                        let _ = cal.upcoming();
+                    });
+                }
+                if let Some(p) = &warm.photos {
+                    s.spawn(|| {
+                        let _ = p.ids();
+                    });
+                }
+            });
+        });
+    }
 
     let listen = env("HOB_LISTEN");
     let listener = TcpListener::bind(&listen).unwrap_or_else(|e| panic!("{listen}: {e}"));

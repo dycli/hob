@@ -21,34 +21,52 @@ use crate::cameras::{self, Way};
 use crate::core::Fault;
 use crate::http::{Request, Response};
 
+fn static_asset(req: &Request, boot: u64, kind: &str, body: &'static [u8]) -> Response {
+    let etag = format!("\"b{boot}\"");
+    if req.etag_matches(&etag) {
+        return Response::not_modified(&etag, "no-cache");
+    }
+    Response::static_bytes(200, kind, body)
+        .cache("no-cache")
+        .etag(&etag)
+}
+
 /// A wall frame's page: the photos, the time, the week's calendar, the
 /// forecast, the air indoors and the cameras.
-fn frame() -> Response {
-    Response::bytes(
-        200,
+fn frame(req: &Request, boot: u64) -> Response {
+    static_asset(
+        req,
+        boot,
         "text/html; charset=utf-8",
-        include_str!("ui/frame.html"),
+        include_bytes!("ui/frame.html"),
     )
-    .cache("no-cache")
 }
 
 /// The interactive home console (`home.su.is`): live cameras, scrubbable
 /// timeline, event review, pan/tilt, weather, indoor air and calendar.
-fn home() -> Response {
-    Response::bytes(
-        200,
+fn home(req: &Request, boot: u64) -> Response {
+    static_asset(
+        req,
+        boot,
         "text/html; charset=utf-8",
-        include_str!("ui/home.html"),
+        include_bytes!("ui/home.html"),
     )
-    .cache("no-cache")
 }
 
 /// Shared WebRTC / MSE / MP4 live video player used by `home.html` and `frame.html`.
-fn player_js() -> Response {
-    Response::bytes(
+fn player_js(req: Option<&Request>, boot: u64) -> Response {
+    if let Some(req) = req {
+        return static_asset(
+            req,
+            boot,
+            "application/javascript; charset=utf-8",
+            include_bytes!("ui/player.js"),
+        );
+    }
+    Response::static_bytes(
         200,
         "application/javascript; charset=utf-8",
-        include_str!("ui/player.js"),
+        include_bytes!("ui/player.js"),
     )
     .cache("no-cache")
 }
@@ -73,13 +91,17 @@ fn answer<T: serde::Serialize>(r: Result<T, Fault>) -> Response {
     r.map_or_else(failed, |v| Response::json(&v))
 }
 
+fn answer_arc<T: serde::Serialize>(r: Result<Arc<T>, Fault>) -> Response {
+    r.map_or_else(failed, |v| Response::json(&*v))
+}
+
 pub fn route(app: &Arc<App>, req: &Request) -> Response {
     let parts: Vec<&str> = req.path.trim_matches('/').split('/').collect();
     let get = req.method == "GET" || req.method == "HEAD";
     match (req.method.as_str(), &parts[..]) {
-        (_, [""]) if get => frame(),
-        (_, ["home"]) if get => home(),
-        (_, ["static", "player.js"]) if get => player_js(),
+        (_, [""]) if get => frame(req, app.boot),
+        (_, ["home"]) if get => home(req, app.boot),
+        (_, ["static", "player.js"]) if get => player_js(Some(req), app.boot),
         ("POST", ["mcp"]) => crate::mcp::post(app, req),
         (_, ["mcp"]) => Response::empty(405),
         // The frame's page before this service polled here for its server's
@@ -107,7 +129,7 @@ fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
             app.photos
                 .as_ref()
                 .ok_or_else(|| absent("photos"))
-                .and_then(|p| p.ids())
+                .and_then(crate::photos::Photos::ids_swr)
                 .map(|ids| json!({ "photos": ids })),
         ),
         (_, ["photos", id]) if get => match app
@@ -116,33 +138,35 @@ fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
             .ok_or_else(|| absent("photos"))
             .and_then(|p| p.picture(id))
         {
-            Ok(jpeg) => Response::bytes(200, "image/jpeg", jpeg).cache("max-age=86400"),
+            Ok(jpeg) => {
+                Response::bytes(200, "image/jpeg", jpeg).cache("public, max-age=86400, immutable")
+            }
             Err(f) => failed(f),
         },
-        (_, ["weather"]) if get => answer(
+        (_, ["weather"]) if get => answer_arc(
             app.weather
                 .as_ref()
                 .ok_or_else(|| absent("weather"))
-                .and_then(|w| w.report()),
+                .and_then(crate::weather::Weather::report_swr),
         ),
-        (_, ["air"]) if get => answer(
+        (_, ["air"]) if get => answer_arc(
             app.air
                 .as_ref()
                 .ok_or_else(|| absent("air"))
-                .and_then(|a| a.reading()),
+                .and_then(crate::air::Air::reading_swr),
         ),
         (_, ["calendar"]) if get => answer(
             app.calendar
                 .as_ref()
                 .ok_or_else(|| absent("calendar"))
-                .and_then(|c| c.upcoming())
-                .map(|events| json!({ "days": crate::calendar::AHEAD, "events": events })),
+                .and_then(crate::calendar::Calendar::upcoming_swr)
+                .map(|events| json!({ "days": crate::calendar::AHEAD, "events": &*events })),
         ),
         (_, ["cameras"]) if get => answer(cams().map(|c| c.list().to_vec())),
         (_, ["cameras", id, "snapshot.jpg"]) if get => {
             let h = req.number("h").map(|h| h as u32);
-            match cams().and_then(|c| c.snapshot(id, h)) {
-                Ok(jpeg) => Response::bytes(200, "image/jpeg", jpeg).cache("no-store"),
+            match cams().and_then(|c| c.snapshot_shared(id, h)) {
+                Ok(jpeg) => Response::shared(200, "image/jpeg", jpeg).cache("no-store"),
                 Err(f) => failed(f),
             }
         }
@@ -154,7 +178,7 @@ fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
             let now = crate::core::now();
             let before = req.number("before").unwrap_or(now);
             let after = req.number("after").unwrap_or(before - 86400.0);
-            answer(cams().and_then(|c| c.timeline(id, after, before)))
+            answer_arc(cams().and_then(|c| c.timeline_shared(id, after, before)))
         }
         (_, ["cameras", id, "clip.mp4"]) if get => {
             let (Some(start), Some(end)) = (req.number("start"), req.number("end")) else {
@@ -186,7 +210,7 @@ fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
                 severity: req.query("severity").map(str::to_owned),
                 limit: req.number("limit").map(|l| l as u32),
             };
-            answer(cams().and_then(|c| c.events(&q)))
+            answer_arc(cams().and_then(|c| c.events_shared(&q)))
         }
         (_, ["events", id]) if get => answer(cams().and_then(|c| c.event(id))),
         ("POST", ["events", id, "reviewed"]) => match cams().and_then(|c| c.mark_reviewed(id)) {
@@ -194,9 +218,10 @@ fn v1(app: &Arc<App>, req: &Request, parts: &[&str]) -> Response {
             Err(f) => failed(f),
         },
         (_, ["events", id, "thumbnail.webp"]) if get => {
-            match cams().and_then(|c| c.thumbnail(id)) {
+            match cams().and_then(|c| c.thumbnail_shared(id)) {
                 // A review item's picture never changes.
-                Ok(webp) => Response::bytes(200, "image/webp", webp).cache("max-age=604800"),
+                Ok(webp) => Response::shared(200, "image/webp", webp)
+                    .cache("public, max-age=604800, immutable"),
                 Err(f) => failed(f),
             }
         }
@@ -242,17 +267,17 @@ mod tests {
 
     #[test]
     fn static_player_js_served_and_referenced() {
-        let resp = player_js();
+        let resp = player_js(None, 1);
         assert_eq!(resp.status, 200);
         assert!(
             resp.headers
                 .iter()
                 .any(|(k, v)| *k == "Content-Type" && v.contains("javascript"))
         );
-        let Body::Bytes(bytes) = resp.body else {
-            panic!("expected bytes body for player.js");
+        let Body::Static(bytes) = resp.body else {
+            panic!("expected static bytes body for player.js");
         };
-        let js = std::str::from_utf8(&bytes).unwrap();
+        let js = std::str::from_utf8(bytes).unwrap();
         assert!(js.contains("HobPlayer"));
         assert!(include_str!("ui/home.html").contains("/static/player.js"));
         assert!(include_str!("ui/frame.html").contains("/static/player.js"));

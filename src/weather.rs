@@ -517,6 +517,17 @@ impl Weather {
         self.held.get(|| self.fetch())
     }
 
+    /// Stale-while-revalidate forecast for HTTP callers.
+    pub fn report_swr(self: &std::sync::Arc<Self>) -> Result<std::sync::Arc<Report>, Fault> {
+        let me = std::sync::Arc::clone(self);
+        self.held.get_swr(
+            || self.fetch(),
+            move || {
+                std::thread::spawn(move || me.held.finish_refresh(|| me.fetch()));
+            },
+        )
+    }
+
     pub fn health(&self) -> Health {
         self.held.tracker.health("weather")
     }

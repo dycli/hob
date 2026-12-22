@@ -8,6 +8,7 @@
 
 use std::io::Read;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 /// A request as the routes see it.
 pub struct Request {
@@ -17,6 +18,7 @@ pub struct Request {
     /// A browser names its page; MCP clients send no Origin.
     pub origin: Option<String>,
     pub host: Option<String>,
+    pub if_none_match: Option<String>,
     pub peer: Option<IpAddr>,
     pub body: Vec<u8>,
 }
@@ -26,6 +28,7 @@ const MOST: u64 = 1 << 20;
 
 impl Request {
     pub fn read(r: &mut tiny_http::Request) -> Self {
+        let method = r.method().as_str().to_owned();
         let url = r.url().to_owned();
         let (path, query) = url.split_once('?').unwrap_or((&url, ""));
         let header = |name: &str| {
@@ -36,12 +39,16 @@ impl Request {
         };
         let origin = header("Origin");
         let host = header("Host");
+        let if_none_match = header("If-None-Match");
         let mut body = Vec::new();
-        if let Err(e) = r.as_reader().take(MOST).read_to_end(&mut body) {
+        if method != "GET"
+            && method != "HEAD"
+            && let Err(e) = r.as_reader().take(MOST).read_to_end(&mut body)
+        {
             eprintln!("request body: {e}");
         }
         Request {
-            method: r.method().as_str().to_owned(),
+            method,
             path: decode_path(path),
             query: query
                 .split('&')
@@ -53,9 +60,19 @@ impl Request {
                 .collect(),
             origin,
             host,
+            if_none_match,
             peer: r.remote_addr().map(|a| a.ip()),
             body,
         }
+    }
+
+    pub fn etag_matches(&self, tag: &str) -> bool {
+        self.if_none_match.as_deref().is_some_and(|hdr| {
+            hdr.split(',').any(|part| {
+                let p = part.trim();
+                p == "*" || p == tag || p.strip_prefix("W/") == Some(tag)
+            })
+        })
     }
 
     /// Whether a browser `Origin` header matches this request's `Host` or the
@@ -131,8 +148,25 @@ fn decode(s: &str, plus_as_space: bool) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+struct SharedCursor {
+    buf: Arc<Vec<u8>>,
+    pos: usize,
+}
+
+impl Read for SharedCursor {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let rest = &self.buf[self.pos..];
+        let n = rest.len().min(out.len());
+        out[..n].copy_from_slice(&rest[..n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
 pub enum Body {
     Bytes(Vec<u8>),
+    Shared(Arc<Vec<u8>>),
+    Static(&'static [u8]),
     /// Relayed until it ends or the client goes; its length if known.
     Stream(Box<dyn Read + Send>, Option<usize>),
 }
@@ -149,6 +183,33 @@ impl Response {
             status,
             headers: vec![("Content-Type", kind.to_owned())],
             body: Body::Bytes(body.into()),
+        }
+    }
+
+    pub fn shared(status: u16, kind: &str, body: Arc<Vec<u8>>) -> Self {
+        Response {
+            status,
+            headers: vec![("Content-Type", kind.to_owned())],
+            body: Body::Shared(body),
+        }
+    }
+
+    pub fn static_bytes(status: u16, kind: &str, body: &'static [u8]) -> Self {
+        Response {
+            status,
+            headers: vec![("Content-Type", kind.to_owned())],
+            body: Body::Static(body),
+        }
+    }
+
+    pub fn not_modified(etag: &str, cache: &str) -> Self {
+        Response {
+            status: 304,
+            headers: vec![
+                ("ETag", etag.to_owned()),
+                ("Cache-Control", cache.to_owned()),
+            ],
+            body: Body::Static(&[]),
         }
     }
 
@@ -182,6 +243,11 @@ impl Response {
         self
     }
 
+    pub fn etag(mut self, tag: &str) -> Self {
+        self.headers.push(("ETag", tag.to_owned()));
+        self
+    }
+
     /// Writes the response; a client gone mid-stream ends the relay, which
     /// drops the upstream connection with it.
     pub fn send(self, r: tiny_http::Request) {
@@ -202,6 +268,23 @@ impl Response {
                     None,
                 ))
             }
+            Body::Shared(b) => {
+                let n = b.len();
+                r.respond(tiny_http::Response::new(
+                    status,
+                    headers,
+                    SharedCursor { buf: b, pos: 0 },
+                    Some(n),
+                    None,
+                ))
+            }
+            Body::Static(b) => r.respond(tiny_http::Response::new(
+                status,
+                headers,
+                std::io::Cursor::new(b),
+                Some(b.len()),
+                None,
+            )),
             Body::Stream(s, n) => r.respond(tiny_http::Response::new(status, headers, s, n, None)),
         };
         if let Err(e) = sent
@@ -236,6 +319,7 @@ mod tests {
             query: Vec::new(),
             origin: origin.map(str::to_owned),
             host: host.map(str::to_owned),
+            if_none_match: None,
             peer: None,
             body: Vec::new(),
         };

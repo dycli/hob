@@ -7,6 +7,7 @@ use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration as Wait;
 use ureq::Agent;
 use ureq::http::Request;
@@ -87,12 +88,25 @@ impl Calendar {
         })
     }
 
+    fn fetch_upcoming(&self) -> Result<Vec<Event>, String> {
+        let today = Utc::now().with_timezone(&self.zone).date_naive();
+        self.events(today, AHEAD)
+    }
+
     /// Every event from today through AHEAD days, as last read within FRESH.
     pub fn upcoming(&self) -> Result<Vec<Event>, Fault> {
-        self.held.get(|| {
-            let today = Utc::now().with_timezone(&self.zone).date_naive();
-            self.events(today, AHEAD)
-        })
+        self.held.get(|| self.fetch_upcoming())
+    }
+
+    /// Stale-while-revalidate read for HTTP callers.
+    pub fn upcoming_swr(self: &Arc<Self>) -> Result<Arc<Vec<Event>>, Fault> {
+        let me = Arc::clone(self);
+        self.held.get_swr(
+            || self.fetch_upcoming(),
+            move || {
+                std::thread::spawn(move || me.held.finish_refresh(|| me.fetch_upcoming()));
+            },
+        )
     }
 
     pub fn health(&self) -> Health {

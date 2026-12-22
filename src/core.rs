@@ -13,7 +13,8 @@
 //! domain whose devices change on their own (Z-Wave); it slots in beside
 //! these without changing them.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -76,38 +77,47 @@ impl Tracker {
 }
 
 /// One upstream read, fetched at most once per `fresh` and kept through
-/// failures.
+/// failures, with singleflight coalescing and optional stale-while-revalidate.
 pub struct Cached<T> {
     fresh: Duration,
-    held: Mutex<Option<(Instant, T)>>,
+    held: Mutex<Option<(Instant, Arc<T>)>>,
+    fetch_lock: Mutex<()>,
+    refreshing: AtomicBool,
     pub tracker: Tracker,
 }
 
-impl<T: Clone> Cached<T> {
+impl<T> Cached<T> {
     pub fn new(fresh: Duration) -> Self {
         Self {
             fresh,
             held: Mutex::new(None),
+            fetch_lock: Mutex::new(()),
+            refreshing: AtomicBool::new(false),
             tracker: Tracker::default(),
         }
     }
 
-    /// The held answer while fresh, else a new one; when the fetch fails,
-    /// the last good answer however old, or the failure if there is none.
-    /// Does not hold the cache mutex across network I/O.
-    pub fn get(&self, fetch: impl FnOnce() -> Result<T, String>) -> Result<T, Fault> {
+    /// The held answer while fresh, else a new one (singleflight-coalesced);
+    /// when the fetch fails, the last good answer however old, or the failure
+    /// if there is none. Does not hold the cache mutex across network I/O.
+    pub fn get_arc(&self, fetch: impl FnOnce() -> Result<T, String>) -> Result<Arc<T>, Fault> {
+        if let Some((at, v)) = self.held.lock().expect("cache").as_ref()
+            && at.elapsed() < self.fresh
         {
-            let held = self.held.lock().expect("cache");
-            if let Some((at, v)) = held.as_ref()
-                && at.elapsed() < self.fresh
-            {
-                return Ok(v.clone());
-            }
+            return Ok(Arc::clone(v));
+        }
+        let _guard = self.fetch_lock.lock().expect("fetch");
+        // Re-check after acquiring singleflight lock in case another thread just refreshed.
+        if let Some((at, v)) = self.held.lock().expect("cache").as_ref()
+            && at.elapsed() < self.fresh
+        {
+            return Ok(Arc::clone(v));
         }
         match self.tracker.record(fetch()) {
             Ok(v) => {
-                *self.held.lock().expect("cache") = Some((Instant::now(), v.clone()));
-                Ok(v)
+                let arc = Arc::new(v);
+                *self.held.lock().expect("cache") = Some((Instant::now(), Arc::clone(&arc)));
+                Ok(arc)
             }
             Err(e) => {
                 eprintln!("{e}");
@@ -115,10 +125,62 @@ impl<T: Clone> Cached<T> {
                     .lock()
                     .expect("cache")
                     .as_ref()
-                    .map(|(_, v)| v.clone())
+                    .map(|(_, v)| Arc::clone(v))
                     .ok_or(Fault::Unavailable(e))
             }
         }
+    }
+
+    /// Stale-while-revalidate: returns the cached value immediately if present
+    /// (triggering at most one background refresh via `spawn_refresh` when stale),
+    /// and only blocks on a cold cache.
+    pub fn get_swr(
+        &self,
+        fetch: impl FnOnce() -> Result<T, String>,
+        spawn_refresh: impl FnOnce(),
+    ) -> Result<Arc<T>, Fault> {
+        let cached = {
+            let guard = self.held.lock().expect("cache");
+            guard
+                .as_ref()
+                .map(|(at, v)| (at.elapsed() >= self.fresh, Arc::clone(v)))
+        };
+        if let Some((stale, v)) = cached {
+            if stale && !self.refreshing.swap(true, Ordering::AcqRel) {
+                spawn_refresh();
+            }
+            return Ok(v);
+        }
+        self.get_arc(fetch)
+    }
+
+    /// Runs a background refresh started by `get_swr` and clears the in-flight flag.
+    pub fn finish_refresh(&self, fetch: impl FnOnce() -> Result<T, String>) {
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _reset = Reset(&self.refreshing);
+        let _guard = self.fetch_lock.lock().expect("fetch");
+        if let Some((at, _)) = self.held.lock().expect("cache").as_ref()
+            && at.elapsed() < self.fresh
+        {
+            return;
+        }
+        match self.tracker.record(fetch()) {
+            Ok(v) => {
+                *self.held.lock().expect("cache") = Some((Instant::now(), Arc::new(v)));
+            }
+            Err(e) => eprintln!("{e}"),
+        }
+    }
+}
+
+impl<T: Clone> Cached<T> {
+    pub fn get(&self, fetch: impl FnOnce() -> Result<T, String>) -> Result<T, Fault> {
+        self.get_arc(fetch).map(|v| (*v).clone())
     }
 }
 
@@ -159,5 +221,30 @@ mod tests {
         assert!(!h.ok);
         assert_eq!(h.error.as_deref(), Some("down"));
         assert!(h.last_good.is_some());
+    }
+
+    #[test]
+    fn swr_returns_stale_value_immediately_and_refreshes_once() {
+        use std::sync::atomic::AtomicUsize;
+        let c = Arc::new(Cached::new(Duration::ZERO));
+        assert_eq!(*c.get_arc(|| Ok(10)).unwrap(), 10);
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let s1 = Arc::clone(&spawns);
+        let c1 = Arc::clone(&c);
+        // Stale read returns 10 immediately and schedules one background refresh.
+        let v = c
+            .get_swr(
+                || Ok(99),
+                move || {
+                    s1.fetch_add(1, Ordering::SeqCst);
+                    c1.finish_refresh(|| Ok(20));
+                },
+            )
+            .unwrap();
+        assert_eq!(*v, 10);
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        // Next read sees refreshed value 20.
+        let v2 = c.get_swr(|| Ok(99), || {}).unwrap();
+        assert_eq!(*v2, 20);
     }
 }

@@ -3,6 +3,7 @@
 //! as the monitor shows them (its compensated readings where it has them).
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
 use ureq::Agent;
 
@@ -63,6 +64,17 @@ impl Air {
     /// The room as last read within FRESH.
     pub fn reading(&self) -> Result<Reading, Fault> {
         self.held.get(|| self.fetch())
+    }
+
+    /// Stale-while-revalidate read for HTTP callers.
+    pub fn reading_swr(self: &Arc<Self>) -> Result<Arc<Reading>, Fault> {
+        let me = Arc::clone(self);
+        self.held.get_swr(
+            || self.fetch(),
+            move || {
+                std::thread::spawn(move || me.held.finish_refresh(|| me.fetch()));
+            },
+        )
     }
 
     pub fn health(&self) -> Health {

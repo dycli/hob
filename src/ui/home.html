@@ -12,11 +12,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>hob — Home</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css" crossorigin="">
-<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script defer src="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js" crossorigin=""></script>
-<script defer src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js" crossorigin=""></script>
 <style>
 :root {
   --bg: #0c0e11;
@@ -1203,32 +1198,32 @@ $("closeHealthBtn").addEventListener("click", () => $("healthModal").classList.r
 $("healthModal").addEventListener("click", (e) => { if (e.target === $("healthModal")) $("healthModal").classList.remove("open"); });
 
 async function loadPills() {
-  try {
-    const w = await api("/api/v1/weather");
-    if (w && w.now) {
-      const desc = WMO[w.now.code] || "";
-      $("pillWx").innerHTML = `Outdoor <b>${Math.round(w.now.temp)}°F</b> ${desc}`;
-    }
-  } catch {}
-  try {
-    const a = await api("/api/v1/air");
-    if (a) {
-      const cls = a.co2 < 800 ? "ok" : a.co2 < 1200 ? "warn" : "bad";
-      $("pillAir").innerHTML = `<span class="dot ${cls}"></span>Indoor <b>${Math.round(a.temp)}°F</b> · <b>${Math.round(a.co2)}</b> ppm`;
-    }
-  } catch {}
-  try {
-    const c = await api("/api/v1/calendar");
-    if (c && c.events && c.events.length) {
-      const first = c.events[0];
-      const when = first.start.includes("T")
-        ? new Date(first.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-        : first.start.slice(5);
-      $("pillCal").innerHTML = `Next <b>${esc(first.summary)}</b> (${when})`;
-    } else {
-      $("pillCal").innerHTML = `Next <b>Clear week</b>`;
-    }
-  } catch {}
+  await Promise.all([
+    api("/api/v1/weather").then((w) => {
+      if (w && w.now) {
+        state.wx = w;
+        const desc = WMO[w.now.code] || "";
+        $("pillWx").innerHTML = `Outdoor <b>${Math.round(w.now.temp)}°F</b> ${desc}`;
+      }
+    }).catch(() => {}),
+    api("/api/v1/air").then((a) => {
+      if (a) {
+        const cls = a.co2 < 800 ? "ok" : a.co2 < 1200 ? "warn" : "bad";
+        $("pillAir").innerHTML = `<span class="dot ${cls}"></span>Indoor <b>${Math.round(a.temp)}°F</b> · <b>${Math.round(a.co2)}</b> ppm`;
+      }
+    }).catch(() => {}),
+    api("/api/v1/calendar").then((c) => {
+      if (c && c.events && c.events.length) {
+        const first = c.events[0];
+        const when = first.start.includes("T")
+          ? new Date(first.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+          : first.start.slice(5);
+        $("pillCal").innerHTML = `Next <b>${esc(first.summary)}</b> (${when})`;
+      } else {
+        $("pillCal").innerHTML = `Next <b>Clear week</b>`;
+      }
+    }).catch(() => {}),
+  ]);
 }
 
 // ---------- House Tab ----------
@@ -1364,6 +1359,7 @@ function renderGrid() {
     card.dataset.cam = c.id;
     const img = el("img");
     img.alt = c.name;
+    img.decoding = "async";
     const refreshStill = () => {
       img.src = `/api/v1/cameras/${encodeURIComponent(c.id)}/snapshot.jpg?h=480&t=${Date.now()}`;
     };
@@ -1395,6 +1391,7 @@ function renderGrid() {
 
     card.append(img, grad, top, bot);
     card.refreshStill = refreshStill;
+    card.addEventListener("pointerenter", () => prefetchTimeline(c.id), { passive: true });
     card.addEventListener("click", () => openFocus(c.id));
     grid.append(card);
     if (state.liveAll) startCardLive(card, c.id);
@@ -1823,8 +1820,24 @@ function bindPtz() {
 bindPtz();
 
 // ---------- 24h Canvas Timeline ----------
+const tlPrefetchCache = new Map();
+function tlCacheKey(camId, win) { return `${camId}|${win.after}|${win.before}`; }
+function prefetchTimeline(camId) {
+  const win = dayWindow(0);
+  const key = tlCacheKey(camId, win);
+  const hit = tlPrefetchCache.get(key);
+  if (hit && Date.now() - hit.at < 15000) return;
+  const p = Promise.all([
+    api(`/api/v1/cameras/${encodeURIComponent(camId)}/timeline?after=${win.after}&before=${win.before}`),
+    api(`/api/v1/events?camera=${encodeURIComponent(camId)}&after=${win.after}&before=${win.before}&limit=200`),
+  ]).then(([segs, evs]) => ({ segs: segs || [], evs: evs || [] }));
+  p.catch(() => tlPrefetchCache.delete(key));
+  tlPrefetchCache.set(key, { at: Date.now(), promise: p });
+}
+
 async function loadTimelineData() {
   if (!state.focusCam) return;
+  const camId = state.focusCam;
   const win = dayWindow(state.tlDayOffset);
   state.tlWindow = win;
   const hoursEl = $("tlHours");
@@ -1834,12 +1847,22 @@ async function loadTimelineData() {
     hoursEl.append(el("span", null, lbl));
   }
   try {
-    const [segs, evs] = await Promise.all([
-      api(`/api/v1/cameras/${encodeURIComponent(state.focusCam)}/timeline?after=${win.after}&before=${win.before}`),
-      api(`/api/v1/events?camera=${encodeURIComponent(state.focusCam)}&after=${win.after}&before=${win.before}&limit=200`),
-    ]);
-    state.tlSegments = segs || [];
-    state.tlEvents = evs || [];
+    const key = tlCacheKey(camId, win);
+    const hit = tlPrefetchCache.get(key);
+    let data;
+    if (hit && Date.now() - hit.at < 15000) {
+      data = await hit.promise;
+    } else {
+      const [segs, evs] = await Promise.all([
+        api(`/api/v1/cameras/${encodeURIComponent(camId)}/timeline?after=${win.after}&before=${win.before}`),
+        api(`/api/v1/events?camera=${encodeURIComponent(camId)}&after=${win.after}&before=${win.before}&limit=200`),
+      ]);
+      data = { segs: segs || [], evs: evs || [] };
+      tlPrefetchCache.set(key, { at: Date.now(), promise: Promise.resolve(data) });
+    }
+    if (state.focusCam !== camId) return;
+    state.tlSegments = data.segs;
+    state.tlEvents = data.evs;
   } catch {
     state.tlSegments = [];
     state.tlEvents = [];
@@ -1974,11 +1997,17 @@ async function loadEvents() {
   }
 }
 
-function renderEvents() {
+let lastEventsSig = "";
+function renderEvents(force = false) {
   const list = $("evList");
-  list.replaceChildren();
   const names = Object.fromEntries(state.cameras.map((c) => [c.id, c.name]));
   const items = state.events.filter((e) => !state.unreviewedOnly || !e.reviewed);
+  const sig = `${state.activeEventId || ""}|${state.unreviewedOnly}|${state.cameras.length}|` +
+    items.map((e) => `${e.id}:${e.reviewed ? 1 : 0}:${e.end || 0}`).join(",");
+  if (!force && sig === lastEventsSig) return;
+  lastEventsSig = sig;
+
+  list.replaceChildren();
   $("evCount").textContent = `${items.length} event${items.length === 1 ? "" : "s"}`;
 
   if (!items.length) {
@@ -1987,16 +2016,18 @@ function renderEvents() {
   }
 
   let day = "";
+  const frag = document.createDocumentFragment();
   for (const e of items) {
     const dt = new Date(e.start * 1000);
     const dStr = dt.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-    if (dStr !== day) { list.append(el("div", "day-lbl", dStr)); day = dStr; }
+    if (dStr !== day) { frag.append(el("div", "day-lbl", dStr)); day = dStr; }
 
     const row = el("div", `ev ${e.severity}${e.reviewed ? " reviewed" : ""}${state.activeEventId === e.id ? " active" : ""}`);
     row.style.cursor = "pointer";
 
     const thumb = el("img", "ev-thumb");
     thumb.loading = "lazy";
+    thumb.decoding = "async";
     thumb.alt = "";
     thumb.src = `/api/v1/events/${encodeURIComponent(e.id)}/thumbnail.webp`;
 
@@ -2037,8 +2068,9 @@ function renderEvents() {
         });
       }
     });
-    list.append(row);
+    frag.append(row);
   }
+  list.append(frag);
 }
 
 document.querySelectorAll(".chip[data-sev]").forEach((b) => {
@@ -3063,12 +3095,45 @@ function declutterMapLabels() {
   }
 }
 
+let wxMapLibsPromise = null;
+function loadWxMapLibs() {
+  if (typeof L !== "undefined" && typeof L.maplibreGL === "function") return Promise.resolve();
+  if (wxMapLibsPromise) return wxMapLibsPromise;
+  const loadCss = (href) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    link.crossOrigin = "";
+    document.head.append(link);
+  };
+  const loadJs = (src) => new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.crossOrigin = "";
+    s.onload = ok;
+    s.onerror = fail;
+    document.head.append(s);
+  });
+  loadCss("https://unpkg.com/leaflet@1.9.4/dist/leaflet.css");
+  loadCss("https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css");
+  wxMapLibsPromise = Promise.all([
+    loadJs("https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"),
+    loadJs("https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js"),
+  ])
+    .then(() => loadJs("https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"))
+    .catch((e) => { wxMapLibsPromise = null; throw e; });
+  return wxMapLibsPromise;
+}
+
 function initWxMapIfNeeded(w, attempt = 0) {
   clearTimeout(wxMapState.initTimer);
   wxMapState.initTimer = 0;
   if (typeof L === "undefined" || typeof L.maplibreGL !== "function") {
-    if (attempt >= 20) return;
-    wxMapState.initTimer = setTimeout(() => initWxMapIfNeeded(w, attempt + 1), 250);
+    if (attempt === 0) {
+      loadWxMapLibs().then(() => {
+        if (state.tab === "weather" && state.wx) initWxMapIfNeeded(state.wx, 1);
+      }).catch(() => {});
+    }
     return;
   }
   const { lat, lon } = w.location;
@@ -3400,11 +3465,11 @@ async function boot() {
   applyTheme();
   const hashTab = location.hash.slice(1);
   if (["cameras", "weather", "house"].includes(hashTab)) setTab(hashTab, false);
-  try {
-    state.cameras = await api("/api/v1/cameras");
-  } catch {
-    state.cameras = [];
-  }
+  const camsP = api("/api/v1/cameras").catch(() => []);
+  const eventsP = loadEvents();
+  const pillsP = loadPills();
+  const healthP = loadHealth();
+  state.cameras = await camsP;
   const evSel = $("evCamSel");
   const fSel = $("focusCamSel");
   for (const c of state.cameras) {
@@ -3412,7 +3477,8 @@ async function boot() {
     const o2 = el("option", null, c.name); o2.value = c.id; fSel.append(o2);
   }
   renderGrid();
-  await Promise.all([loadEvents(), loadPills(), loadHealth()]);
+  await Promise.all([eventsP, pillsP, healthP]);
+  renderEvents();
 
   setInterval(loadHealth, 30000);
   setInterval(() => { if (!document.hidden) loadPills(); }, 60000);

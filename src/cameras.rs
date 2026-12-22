@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -118,8 +119,131 @@ pub struct Stream {
 pub const NUDGE: Duration = Duration::from_millis(500);
 
 const PTZ_TIMEOUT: Duration = Duration::from_secs(3);
-const PTZ_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
-const PTZ_DRAIN_MAX_FRAMES: usize = 8;
+const SNAPSHOT_TTL: Duration = Duration::from_millis(1500);
+const EVENTS_TTL: Duration = Duration::from_secs(3);
+const TIMELINE_LIVE_TTL: Duration = Duration::from_secs(15);
+const TIMELINE_PAST_TTL: Duration = Duration::from_secs(300);
+const MAX_SNAPSHOTS: usize = 32;
+const MAX_THUMBNAILS: usize = 512;
+const MAX_EVENT_CAMERAS: usize = 2048;
+const MAX_EVENTS_CACHE: usize = 32;
+const MAX_TIMELINES: usize = 32;
+
+/// Persistent WebSocket client to Frigate's `/ws` endpoint for low-latency PTZ.
+struct PtzLink {
+    url: String,
+    ws: Mutex<Option<tungstenite::WebSocket<TcpStream>>>,
+}
+
+impl PtzLink {
+    fn new(url: String) -> Self {
+        Self {
+            url,
+            ws: Mutex::new(None),
+        }
+    }
+
+    fn connect(&self) -> Result<tungstenite::WebSocket<TcpStream>, String> {
+        let addr = ws_addr(&self.url)?;
+        let addrs: Vec<_> = addr
+            .to_socket_addrs()
+            .map_err(|e| format!("frigate: {e}"))?
+            .collect();
+        let mut stream = None;
+        let mut last_err = None;
+        for sock in addrs {
+            match TcpStream::connect_timeout(&sock, PTZ_TIMEOUT) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let stream = stream.ok_or_else(|| {
+            format!(
+                "frigate: {}",
+                last_err.map_or_else(|| "no address resolved".to_owned(), |e| e.to_string())
+            )
+        })?;
+        let _ = stream.set_nodelay(true);
+        stream
+            .set_read_timeout(Some(PTZ_TIMEOUT))
+            .and_then(|()| stream.set_write_timeout(Some(PTZ_TIMEOUT)))
+            .map_err(|e| format!("frigate: {e}"))?;
+        let (ws, _) =
+            tungstenite::client(&self.url, stream).map_err(|e| format!("frigate: {e}"))?;
+        Ok(ws)
+    }
+
+    /// Drains already-buffered incoming MQTT frames non-blockingly so the
+    /// receive buffer stays clear on a long-lived socket.
+    fn drain(ws: &mut tungstenite::WebSocket<TcpStream>) -> bool {
+        if ws.get_ref().set_nonblocking(true).is_err() {
+            return false;
+        }
+        let mut alive = true;
+        for _ in 0..64 {
+            match ws.read() {
+                Ok(tungstenite::Message::Close(_)) => {
+                    alive = false;
+                    break;
+                }
+                Ok(tungstenite::Message::Ping(p)) => {
+                    if ws.send(tungstenite::Message::Pong(p)).is_err() {
+                        alive = false;
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    break;
+                }
+                Err(_) => {
+                    alive = false;
+                    break;
+                }
+            }
+        }
+        if ws.get_ref().set_nonblocking(false).is_err() {
+            return false;
+        }
+        alive
+    }
+
+    fn warm(&self) {
+        let mut guard = self.ws.lock().expect("ptz");
+        if guard.is_none()
+            && let Ok(ws) = self.connect()
+        {
+            *guard = Some(ws);
+        }
+    }
+
+    fn send(&self, camera: &str, command: &str) -> Result<(), String> {
+        let payload =
+            json!({ "topic": format!("{camera}/ptz"), "payload": command, "retain": false })
+                .to_string();
+        let mut guard = self.ws.lock().expect("ptz");
+        if let Some(ws) = guard.as_mut() {
+            if Self::drain(ws) && ws.send(tungstenite::Message::text(payload.clone())).is_ok() {
+                return Ok(());
+            }
+            *guard = None;
+        }
+        let mut ws = self.connect()?;
+        if let Err(e) = ws.send(tungstenite::Message::text(payload)) {
+            return Err(format!("frigate: {e}"));
+        }
+        *guard = Some(ws);
+        Ok(())
+    }
+}
+
+type SnapshotCache = HashMap<(String, Option<u32>), (Instant, Arc<Vec<u8>>)>;
+type ThumbCache = HashMap<String, (Instant, Arc<Vec<u8>>)>;
+type EventsCache = HashMap<String, (Instant, Arc<Vec<Event>>)>;
+type TimelineCache = HashMap<(String, i64, i64), (Instant, Duration, Arc<Vec<Segment>>)>;
 
 pub struct Cameras {
     list: Vec<Camera>,
@@ -127,6 +251,12 @@ pub struct Cameras {
     frigate: String,
     /// Bumped per camera by each move, so only that camera's latest timer stops it.
     moves: HashMap<String, AtomicU64>,
+    ptz: PtzLink,
+    snapshots: Mutex<SnapshotCache>,
+    event_cameras: Mutex<HashMap<String, String>>,
+    thumbnails: Mutex<ThumbCache>,
+    events_cache: Mutex<EventsCache>,
+    timeline_cache: Mutex<TimelineCache>,
     /// For answers that end: lists, pictures.
     agent: ureq::Agent,
     /// Connects with a timeout but reads forever: a live stream never ends.
@@ -152,11 +282,24 @@ impl Cameras {
             .iter()
             .map(|c| (c.id.clone(), AtomicU64::new(0)))
             .collect();
+        let frigate = frigate.trim_end_matches('/').to_owned();
+        let ws_url = format!(
+            "{}/ws",
+            frigate
+                .replacen("https://", "wss://", 1)
+                .replacen("http://", "ws://", 1)
+        );
         Ok(Cameras {
             list,
             go2rtc: go2rtc.trim_end_matches('/').to_owned(),
-            frigate: frigate.trim_end_matches('/').to_owned(),
+            frigate,
             moves,
+            ptz: PtzLink::new(ws_url),
+            snapshots: Mutex::new(HashMap::new()),
+            event_cameras: Mutex::new(HashMap::new()),
+            thumbnails: Mutex::new(HashMap::new()),
+            events_cache: Mutex::new(HashMap::new()),
+            timeline_cache: Mutex::new(HashMap::new()),
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(30)))
                 .build()
@@ -168,6 +311,17 @@ impl Cameras {
                 .into(),
             tracker: Tracker::default(),
         })
+    }
+
+    /// Pre-warms snapshots, initial events, and the persistent PTZ socket on boot.
+    pub fn warm(&self) {
+        if self.list.iter().any(|c| c.turns) {
+            self.ptz.warm();
+        }
+        let _ = self.events_shared(&Query::default());
+        for c in &self.list {
+            let _ = self.snapshot_shared(&c.id, Some(480));
+        }
     }
 
     pub fn list(&self) -> &[Camera] {
@@ -193,22 +347,49 @@ impl Cameras {
 
     /// The camera's latest frame as JPEG, `height` pixels high if given.
     pub fn snapshot(&self, id: &str, height: Option<u32>) -> Result<Vec<u8>, Fault> {
+        self.snapshot_shared(id, height).map(|b| (*b).clone())
+    }
+
+    /// Cached shared-buffer snapshot (1.5s micro-cache to coalesce concurrent viewers).
+    pub fn snapshot_shared(&self, id: &str, height: Option<u32>) -> Result<Arc<Vec<u8>>, Fault> {
         self.camera(id)?;
+        let h = height.map(|v| v.clamp(90, 2160));
+        let key = (id.to_owned(), h);
+        if let Some((at, bytes)) = self.snapshots.lock().expect("snapshots").get(&key)
+            && at.elapsed() < SNAPSHOT_TTL
+        {
+            return Ok(Arc::clone(bytes));
+        }
         let mut req = self
             .agent
             .get(format!("{}/api/{id}/latest.jpg", self.frigate));
-        if let Some(h) = height {
-            req = req.query("h", h.clamp(90, 2160).to_string());
+        if let Some(h) = h {
+            req = req.query("h", h.to_string());
         }
-        self.upstream(
+        let raw = self.upstream(
             req.call()
                 .and_then(|mut r| r.body_mut().with_config().limit(16 << 20).read_to_vec())
                 .map_err(|e| format!("snapshot {id}: {e}")),
-        )
+        )?;
+        let shared = Arc::new(raw);
+        let mut cache = self.snapshots.lock().expect("snapshots");
+        if cache.len() >= MAX_SNAPSHOTS {
+            cache.retain(|_, (at, _)| at.elapsed() < SNAPSHOT_TTL);
+            if cache.len() >= MAX_SNAPSHOTS {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (Instant::now(), Arc::clone(&shared)));
+        Ok(shared)
     }
 
     /// Events newest first, on the configured cameras only.
     pub fn events(&self, q: &Query) -> Result<Vec<Event>, Fault> {
+        self.events_shared(q).map(|v| (*v).clone())
+    }
+
+    /// Cached shared events listing (3s TTL, invalidated on `mark_reviewed`).
+    pub fn events_shared(&self, q: &Query) -> Result<Arc<Vec<Event>>, Fault> {
         let cameras = match &q.camera {
             Some(c) => self.camera(c)?.id.clone(),
             None => self
@@ -218,15 +399,32 @@ impl Cameras {
                 .collect::<Vec<_>>()
                 .join(","),
         };
+        let limit = q.limit.unwrap_or(SOME).clamp(1, MOST);
+        if let Some(s) = &q.severity
+            && s != "alert"
+            && s != "detection"
+        {
+            return Err(Fault::Invalid(format!("no severity {s:?}")));
+        }
+        // Bucket `after`/`before` to 2s so near-identical polls share cache hits.
+        let bucket = |v: Option<f64>| v.map(|x| (x / 2.0).floor() as i64);
+        let cache_key = format!(
+            "{cameras}|{limit}|{:?}|{:?}|{:?}",
+            q.severity,
+            bucket(q.after),
+            bucket(q.before)
+        );
+        if let Some((at, cached)) = self.events_cache.lock().expect("events").get(&cache_key)
+            && at.elapsed() < EVENTS_TTL
+        {
+            return Ok(Arc::clone(cached));
+        }
         let mut req = self
             .agent
             .get(format!("{}/api/review", self.frigate))
             .query("cameras", cameras)
-            .query("limit", q.limit.unwrap_or(SOME).clamp(1, MOST).to_string());
+            .query("limit", limit.to_string());
         if let Some(s) = &q.severity {
-            if s != "alert" && s != "detection" {
-                return Err(Fault::Invalid(format!("no severity {s:?}")));
-            }
             req = req.query("severity", s);
         }
         if let Some(a) = q.after {
@@ -240,11 +438,35 @@ impl Cameras {
                 .and_then(|mut r| r.body_mut().read_json())
                 .map_err(|e| format!("events: {e}")),
         )?;
-        Ok(items
+        let out: Vec<Event> = items
             .iter()
             .filter_map(event)
             .filter(|e| self.list.iter().any(|c| c.id == e.camera))
-            .collect())
+            .collect();
+        self.index_event_cameras(&out);
+        let shared = Arc::new(out);
+        let mut cache = self.events_cache.lock().expect("events");
+        if cache.len() >= MAX_EVENTS_CACHE {
+            cache.retain(|_, (at, _)| at.elapsed() < EVENTS_TTL);
+            if cache.len() >= MAX_EVENTS_CACHE {
+                cache.clear();
+            }
+        }
+        cache.insert(cache_key, (Instant::now(), Arc::clone(&shared)));
+        Ok(shared)
+    }
+
+    fn index_event_cameras(&self, events: &[Event]) {
+        if events.is_empty() {
+            return;
+        }
+        let mut idx = self.event_cameras.lock().expect("event_cameras");
+        if idx.len() + events.len() > MAX_EVENT_CAMERAS {
+            idx.clear();
+        }
+        for e in events {
+            idx.insert(e.id.clone(), e.camera.clone());
+        }
     }
 
     /// One event by its id.
@@ -266,24 +488,54 @@ impl Cameras {
             }
             Err(e) => return Err(Fault::Unavailable(format!("event {id}: {e}"))),
         };
-        event(&item)
+        let ev = event(&item)
             .filter(|e| self.list.iter().any(|c| c.id == e.camera))
-            .ok_or_else(|| Fault::Unknown(format!("no event {id:?}")))
+            .ok_or_else(|| Fault::Unknown(format!("no event {id:?}")))?;
+        self.index_event_cameras(std::slice::from_ref(&ev));
+        Ok(ev)
     }
 
     /// The event's picture, as Frigate keeps it for its review pane (WebP).
     pub fn thumbnail(&self, id: &str) -> Result<Vec<u8>, Fault> {
-        let e = self.event(id)?;
-        self.upstream(
+        self.thumbnail_shared(id).map(|b| (*b).clone())
+    }
+
+    /// Cached immutable review thumbnail; skips the extra `/api/review/{id}`
+    /// lookup when the event's camera is already indexed.
+    pub fn thumbnail_shared(&self, id: &str) -> Result<Arc<Vec<u8>>, Fault> {
+        if !is_event_id(id) {
+            return Err(Fault::Unknown(format!("no event {id:?}")));
+        }
+        if let Some((_, bytes)) = self.thumbnails.lock().expect("thumbs").get(id) {
+            return Ok(Arc::clone(bytes));
+        }
+        let camera = match self.event_cameras.lock().expect("event_cameras").get(id) {
+            Some(c) => c.clone(),
+            None => self.event(id)?.camera,
+        };
+        let raw = self.upstream(
             self.agent
                 .get(format!(
                     "{}/clips/review/thumb-{}-{}.webp",
-                    self.frigate, e.camera, e.id
+                    self.frigate, camera, id
                 ))
                 .call()
                 .and_then(|mut r| r.body_mut().with_config().limit(8 << 20).read_to_vec())
                 .map_err(|e| format!("thumbnail {id}: {e}")),
-        )
+        )?;
+        let shared = Arc::new(raw);
+        let mut cache = self.thumbnails.lock().expect("thumbs");
+        if cache.len() >= MAX_THUMBNAILS {
+            // Evict oldest quarter so recently viewed events stay hot.
+            let mut ages: Vec<(Instant, String)> =
+                cache.iter().map(|(k, (at, _))| (*at, k.clone())).collect();
+            ages.sort_by_key(|(at, _)| *at);
+            for (_, k) in ages.into_iter().take(MAX_THUMBNAILS / 4) {
+                cache.remove(&k);
+            }
+        }
+        cache.insert(id.to_owned(), (Instant::now(), Arc::clone(&shared)));
+        Ok(shared)
     }
 
     /// The event's recording as MP4, cut from the camera's recordings by
@@ -298,22 +550,55 @@ impl Cameras {
     /// Recorded segments for one camera over `[after, before]` (clamped to
     /// seven days) for drawing a scrubbable activity timeline.
     pub fn timeline(&self, id: &str, after: f64, before: f64) -> Result<Vec<Segment>, Fault> {
+        self.timeline_shared(id, after, before)
+            .map(|v| (*v).clone())
+    }
+
+    /// Cached timeline segments (15s for live day, 5m for historical days).
+    pub fn timeline_shared(
+        &self,
+        id: &str,
+        after: f64,
+        before: f64,
+    ) -> Result<Arc<Vec<Segment>>, Fault> {
         self.camera(id)?;
         if !after.is_finite() || !before.is_finite() || before <= after {
             return Err(Fault::Invalid("invalid timeline range".to_owned()));
         }
         const MAX_SPAN: f64 = 7.0 * 86400.0;
         let after = after.max(before - MAX_SPAN);
+        let a_sec = after.floor() as i64;
+        let b_sec = before.ceil() as i64;
+        let key = (id.to_owned(), a_sec, b_sec);
+        if let Some((at, ttl, cached)) = self.timeline_cache.lock().expect("timeline").get(&key)
+            && at.elapsed() < *ttl
+        {
+            return Ok(Arc::clone(cached));
+        }
         let items: Vec<Value> = self.upstream(
             self.agent
                 .get(format!("{}/api/{id}/recordings", self.frigate))
-                .query("after", (after.floor() as i64).to_string())
-                .query("before", (before.ceil() as i64).to_string())
+                .query("after", a_sec.to_string())
+                .query("before", b_sec.to_string())
                 .call()
                 .and_then(|mut r| r.body_mut().read_json())
                 .map_err(|e| format!("timeline {id}: {e}")),
         )?;
-        Ok(items.iter().filter_map(segment).collect())
+        let shared = Arc::new(items.iter().filter_map(segment).collect::<Vec<_>>());
+        let ttl = if (b_sec as f64) < now() - 60.0 {
+            TIMELINE_PAST_TTL
+        } else {
+            TIMELINE_LIVE_TTL
+        };
+        let mut cache = self.timeline_cache.lock().expect("timeline");
+        if cache.len() >= MAX_TIMELINES {
+            cache.retain(|_, (at, t, _)| at.elapsed() < *t);
+            if cache.len() >= MAX_TIMELINES {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (Instant::now(), ttl, Arc::clone(&shared)));
+        Ok(shared)
     }
 
     /// An arbitrary time slice of one camera's recordings as MP4, clamped to
@@ -350,7 +635,9 @@ impl Cameras {
                 .send_json(json!({ "ids": [id] }))
                 .map(|_| ())
                 .map_err(|e| format!("review {id}: {e}")),
-        )
+        )?;
+        self.events_cache.lock().expect("events").clear();
+        Ok(())
     }
 
     /// The camera's live stream as fragmented MP4, for as long as the caller
@@ -389,15 +676,15 @@ impl Cameras {
     }
 
     /// Starts a move and returns its number, which `stop` takes after
-    /// NUDGE. Frigate has no HTTP route for continuous moves, so this is
-    /// its websocket, as its own UI sends them.
+    /// NUDGE. Frigate has no HTTP route for continuous moves, so this uses
+    /// a persistent websocket connection to Frigate.
     pub fn turn(&self, id: &str, way: Way) -> Result<u64, Fault> {
         let c = self.camera(id)?;
         if !c.turns {
             return Err(Fault::Invalid(format!("camera {id:?} does not turn")));
         }
         let this = self.bump_move(id);
-        self.upstream(ptz(&self.websocket(), id, way.command()))?;
+        self.upstream(self.ptz.send(id, way.command()))?;
         Ok(this)
     }
 
@@ -406,7 +693,7 @@ impl Cameras {
         if !self.is_latest_move(id, this) {
             return Ok(());
         }
-        ptz(&self.websocket(), id, "STOP")
+        self.ptz.send(id, "STOP")
     }
 
     /// Stops the camera immediately (e.g. when a hold button is released),
@@ -417,15 +704,7 @@ impl Cameras {
             return Err(Fault::Invalid(format!("camera {id:?} does not turn")));
         }
         self.bump_move(id);
-        self.upstream(ptz(&self.websocket(), id, "STOP"))
-    }
-
-    fn websocket(&self) -> String {
-        let base = self
-            .frigate
-            .replacen("https://", "wss://", 1)
-            .replacen("http://", "ws://", 1);
-        format!("{base}/ws")
+        self.upstream(self.ptz.send(id, "STOP"))
     }
 }
 
@@ -505,55 +784,6 @@ fn ws_addr(url: &str) -> Result<String, String> {
     } else {
         Ok(format!("{host_port}:{default_port}"))
     }
-}
-
-/// Sends Frigate one PTZ command for a camera over its websocket.
-fn ptz(url: &str, camera: &str, command: &str) -> Result<(), String> {
-    let addr = ws_addr(url)?;
-    let addrs: Vec<_> = addr
-        .to_socket_addrs()
-        .map_err(|e| format!("frigate: {e}"))?
-        .collect();
-    let mut stream = None;
-    let mut last_err = None;
-    for sock in addrs {
-        match TcpStream::connect_timeout(&sock, PTZ_TIMEOUT) {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let stream = stream.ok_or_else(|| {
-        format!(
-            "frigate: {}",
-            last_err.map_or_else(|| "no address resolved".to_owned(), |e| e.to_string())
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(PTZ_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(PTZ_TIMEOUT)))
-        .map_err(|e| format!("frigate: {e}"))?;
-
-    let (mut ws, _) = tungstenite::client(url, stream).map_err(|e| format!("frigate: {e}"))?;
-    let msg = json!({ "topic": format!("{camera}/ptz"), "payload": command, "retain": false });
-    ws.send(tungstenite::Message::text(msg.to_string()))
-        .and_then(|()| ws.close(None))
-        .map_err(|e| format!("frigate: {e}"))?;
-    // Drain briefly until Frigate answers the close, capped so a stalled socket cannot hang.
-    let _ = ws.get_ref().set_read_timeout(Some(PTZ_DRAIN_TIMEOUT));
-    let deadline = Instant::now() + PTZ_DRAIN_TIMEOUT;
-    for _ in 0..PTZ_DRAIN_MAX_FRAMES {
-        if Instant::now() >= deadline {
-            break;
-        }
-        match ws.read() {
-            Ok(tungstenite::Message::Close(_)) | Err(_) => break,
-            Ok(_) => {}
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

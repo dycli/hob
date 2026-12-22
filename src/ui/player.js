@@ -21,7 +21,7 @@
     const mp4Url = opts.mp4Url || null;
     const onMode = opts.onMode || null;
     const mseTimeoutMs = opts.mseTimeoutMs || 3000;
-    const webrtcTimeoutMs = opts.webrtcTimeoutMs || 2400;
+    const webrtcTimeoutMs = opts.webrtcTimeoutMs || 1500;
     const tryMseOnNoWebRtc = opts.tryMseOnNoWebRtc !== false;
 
     let stopped = false;
@@ -87,8 +87,22 @@
       videoEl.src = objUrl;
 
       const queue = [];
+      let lastPrune = 0;
       const flush = () => {
-        if (stopped || !sb || sb.updating || !queue.length) return;
+        if (stopped || !sb || sb.updating) return;
+        const now = performance.now();
+        if (now - lastPrune > 15000 && videoEl.buffered.length) {
+          const start = videoEl.buffered.start(0);
+          const end = videoEl.buffered.end(videoEl.buffered.length - 1);
+          if (end - start > 35) {
+            lastPrune = now;
+            try {
+              sb.remove(start, end - 15);
+              return;
+            } catch {}
+          }
+        }
+        if (!queue.length) return;
         try {
           sb.appendBuffer(queue.shift());
         } catch {
@@ -96,7 +110,7 @@
         }
         if (videoEl.buffered.length) {
           const end = videoEl.buffered.end(videoEl.buffered.length - 1);
-          if (end - videoEl.currentTime > 1.5) videoEl.currentTime = end - 0.2;
+          if (end - videoEl.currentTime > 0.8) videoEl.currentTime = end - 0.1;
         }
       };
 
@@ -108,7 +122,9 @@
           ws.binaryType = "arraybuffer";
           ws.onopen = () => {
             const codecs = [
+              'video/mp4; codecs="avc1.640032"',
               'video/mp4; codecs="avc1.640029"',
+              'video/mp4; codecs="avc1.64001F"',
               'video/mp4; codecs="avc1.42E01E"',
               'audio/mp4; codecs="mp4a.40.2"',
             ]
@@ -183,11 +199,12 @@
       };
       pc.onicecandidate = (ev) => {
         if (stopped || !ws || ws.readyState !== 1) return;
-        if (ev.candidate && ev.candidate.candidate) {
-          ws.send(
-            JSON.stringify({ type: "webrtc/candidate", value: ev.candidate.candidate }),
-          );
-        }
+        ws.send(
+          JSON.stringify({
+            type: "webrtc/candidate",
+            value: ev.candidate ? ev.candidate.candidate : "",
+          }),
+        );
       };
       ws.onmessage = async (ev) => {
         if (stopped || !pc || typeof ev.data !== "string") return;
@@ -208,16 +225,19 @@
         } catch {}
       };
       ws.onerror = startMse;
-      pc.oniceconnectionstatechange = () => {
+      const onConnChange = () => {
         if (
           !stopped &&
           pc &&
           (pc.iceConnectionState === "failed" ||
-            pc.iceConnectionState === "disconnected")
+            pc.iceConnectionState === "disconnected" ||
+            pc.connectionState === "failed")
         ) {
           startMse();
         }
       };
+      pc.oniceconnectionstatechange = onConnChange;
+      pc.onconnectionstatechange = onConnChange;
 
       fallbackTimer = setTimeout(() => {
         if (!stopped && videoEl.readyState < 2) startMse();

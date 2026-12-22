@@ -88,15 +88,33 @@ impl Photos {
         }
     }
 
+    fn fetch_album_ids(&self) -> Result<Arc<AlbumIds>, String> {
+        let ordered = self.list()?;
+        let set: HashSet<String> = ordered.iter().cloned().collect();
+        if let Some(store) = &self.store {
+            store.keep(&set);
+        }
+        Ok(Arc::new(AlbumIds { ordered, set }))
+    }
+
     fn album_ids(&self) -> Result<Arc<AlbumIds>, Fault> {
-        self.listing.get(|| {
-            let ordered = self.list()?;
-            let set: HashSet<String> = ordered.iter().cloned().collect();
-            if let Some(store) = &self.store {
-                store.keep(&set);
-            }
-            Ok(Arc::new(AlbumIds { ordered, set }))
-        })
+        self.listing.get(|| self.fetch_album_ids())
+    }
+
+    /// Stale-while-revalidate album id listing for HTTP callers.
+    pub fn ids_swr(self: &Arc<Self>) -> Result<Vec<String>, Fault> {
+        let me = Arc::clone(self);
+        let ids = self.listing.get_swr(
+            || self.fetch_album_ids(),
+            move || {
+                std::thread::spawn(move || me.held_refresh());
+            },
+        )?;
+        Ok(ids.ordered.clone())
+    }
+
+    fn held_refresh(&self) {
+        self.listing.finish_refresh(|| self.fetch_album_ids());
     }
 
     /// The album's image ids, oldest page first as Immich returns them.
