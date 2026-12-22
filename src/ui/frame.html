@@ -286,18 +286,38 @@
     background-size: var(--w) 100%; background-position: var(--x) 0;
   }
 
-  #settings { padding: 6vmin 7vmin; font-size: 2.8vmin; }
-  #settings h1 { margin: 0 0 4vmin; font-size: 5vmin; font-weight: 300; }
+  #settings { padding: 5vmin 7vmin; font-size: 2.6vmin; overflow-y: auto; box-sizing: border-box; }
+  #settings h1 { margin: 0 0 3vmin; font-size: 5vmin; font-weight: 300; }
   #settings .row {
     display: flex; flex-wrap: wrap; align-items: center; gap: 1.4vmin;
-    padding: 2.4vmin 0; border-top: 1px solid var(--rule);
+    padding: 2.2vmin 0; border-top: 1px solid var(--rule);
   }
-  #settings .row > div { flex: 1 0 auto; color: var(--dim); }
+  #settings .row > div:first-child { flex: 1 0 auto; color: var(--dim); }
   #settings button {
     font: inherit; color: var(--ink); background: var(--lift); border: 1px solid var(--rule);
-    border-radius: 1.4vmin; padding: 1.4vmin 2.4vmin; white-space: nowrap;
+    border-radius: 1.4vmin; padding: 1.3vmin 2.2vmin; white-space: nowrap;
   }
   #settings button.on { background: var(--accent); border-color: var(--accent); color: #f6efe3; }
+  #settings .bright {
+    display: flex; align-items: center; gap: 1.4vmin; flex: 0 1 48vmin; min-width: 30vmin;
+  }
+  #settings .bright button { padding: 1.1vmin 2vmin; font-weight: 500; }
+  #settings .bright input[type=range] {
+    flex: 1; min-width: 14vmin; height: 4.4vmin; accent-color: var(--accent); cursor: pointer;
+  }
+  #settings .bright span {
+    min-width: 6.5vmin; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink);
+  }
+  #settings .sched { display: flex; flex-wrap: wrap; align-items: center; gap: 2vmin; }
+  #settings .sched.off { opacity: .45; pointer-events: none; }
+  #settings .pick { display: inline-flex; align-items: center; gap: 1vmin; }
+  #settings .pick .lbl { color: var(--dim); font-size: 2.2vmin; margin-right: .4vmin; }
+  #settings .pick .val {
+    min-width: 12.5vmin; text-align: center; font-variant-numeric: tabular-nums; color: var(--ink);
+  }
+  #settings .pick button { padding: 1.1vmin 1.9vmin; }
+  #sleep { position: fixed; inset: 0; background: #000; z-index: 99; display: none; }
+  body.sleeping #sleep { display: block; }
 </style>
 </head>
 <body>
@@ -336,9 +356,29 @@
   <div class="row" id="turns" hidden><div>Hang</div>
     <button data-turn="0">Landscape</button><button data-turn="90">Portrait</button>
     <button data-turn="180">Landscape, flipped</button><button data-turn="-90">Portrait, flipped</button></div>
+  <div class="row" id="bright-row" hidden><div>Brightness</div>
+    <div class="bright">
+      <button data-b="-10">−</button>
+      <input type="range" id="bright-range" min="5" max="100" step="5" value="100">
+      <button data-b="10">+</button>
+      <span id="bright-val">100%</span>
+    </div>
+  </div>
+  <div class="row" id="night-row" hidden><div>Night hours</div>
+    <button data-night="1">On</button><button data-night="0">Off</button>
+    <div class="sched" id="night-times">
+      <span class="pick"><span class="lbl">Off</span><button data-step="off" data-d="-15">−</button><span class="val" id="off-time">10:00 PM</span><button data-step="off" data-d="15">+</button></span>
+      <span class="pick"><span class="lbl">On</span><button data-step="on" data-d="-15">−</button><span class="val" id="on-time">6:30 AM</span><button data-step="on" data-d="15">+</button></span>
+    </div>
+  </div>
+  <div class="row" id="night-mode-row" hidden><div>At night</div>
+    <button data-nb="0">Screen off</button><button data-nb="5">Dim 5%</button><button data-nb="15">Dim 15%</button>
+    <button id="sleep-now">Sleep now</button>
+  </div>
   <div class="row"><div>Refresh the frame</div><button id="reload">Reload</button></div>
 </div>
 </main>
+<div id="sleep" aria-hidden="true"></div>
 <script src="/static/player.js"></script>
 <script>
 // How long each photo stays, how often the album and the board are read.
@@ -347,9 +387,9 @@ const LIST = 10 * 60e3, BOARD = 60e3;
 let SHOW = (Number(localStorage.show) || 30) * 1e3;
 const $ = id => document.getElementById(id);
 let order = [], boot = null, board = null;
-// How the frame hangs: the kiosk's start page holds this page in a frame
-// and turns it, and tells it the current turn.
-let turn = null;
+// How the frame hangs and its screen backlight: the kiosk's start page holds
+// this page in a frame, turns it, and bridges local brightness/night controls.
+let turn = null, screen = null, brightDrag = false, brightTimer = 0, sleepAt = 0;
 
 // WMO weather codes, as Open-Meteo reports them.
 function icon(code, day = true) {
@@ -762,7 +802,7 @@ function lay(dx = 0, ease = false) {
 
 // Fades the next photo in over the shown one.
 async function advance() {
-  if (!order.length || busy || drag) return;
+  if (!order.length || busy || drag || document.body.classList.contains("sleeping")) return;
   busy = true;
   const s = nxt;
   await load(s, at(shown + 1));
@@ -956,6 +996,50 @@ $("rail").addEventListener("click", e => {
   const b = e.target.closest("button");
   if (b) view(b.dataset.view);
 });
+function fmtMin(m) {
+  const n = ((Math.round(m) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(n / 60), mm = n % 60;
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${String(mm).padStart(2, "0")} ${h24 < 12 ? "AM" : "PM"}`;
+}
+function markScreen() {
+  if (!screen) return;
+  for (const id of ["bright-row", "night-row", "night-mode-row"]) $(id).hidden = false;
+  if (!brightDrag) {
+    $("bright-range").value = String(screen.brightness);
+    $("bright-val").textContent = `${screen.brightness}%`;
+  }
+  for (const b of document.querySelectorAll("[data-night]"))
+    b.classList.toggle("on", (b.dataset.night === "1") === Boolean(screen.night));
+  $("night-times").classList.toggle("off", !screen.night);
+  $("off-time").textContent = fmtMin(screen.off);
+  $("on-time").textContent = fmtMin(screen.on);
+  for (const b of document.querySelectorAll("[data-nb]"))
+    b.classList.toggle("on", Number(b.dataset.nb) === Number(screen.nightBrightness));
+  const dark = Boolean(screen.sleeping && Number(screen.nightBrightness) === 0);
+  const wasDark = document.body.classList.contains("sleeping");
+  document.body.classList.toggle("sleeping", dark);
+  if (dark && !wasDark) {
+    sleepAt = Date.now();
+    if (watching()) for (const t of tiles) stop(t);
+  } else if (!dark && wasDark && watching()) {
+    for (const t of tiles) start(t);
+  }
+}
+function sendScreen(patch) {
+  if (screen) {
+    if (typeof patch.brightness === "number") screen.brightness = patch.brightness;
+    if (typeof patch.night === "boolean") screen.night = patch.night;
+    if (typeof patch.off === "number") screen.off = patch.off;
+    if (typeof patch.on === "number") screen.on = patch.on;
+    if (typeof patch.nightBrightness === "number") screen.nightBrightness = patch.nightBrightness;
+    if (patch.action === "sleep") screen.sleeping = true;
+    if (patch.action === "wake") screen.sleeping = false;
+    markScreen();
+  }
+  parent.postMessage({ screen: patch }, "*");
+}
+
 $("settings").addEventListener("click", e => {
   const b = e.target.closest("button");
   if (!b) return;
@@ -965,16 +1049,71 @@ $("settings").addEventListener("click", e => {
     mark();
   }
   // The start page is a file on the frame, whose origin is opaque, so the
-  // message can't name it; it carries only the turn.
+  // message can't name it; it carries only the turn or screen update.
   if (b.dataset.turn) parent.postMessage({ turn: Number(b.dataset.turn) }, "*");
+  if (b.dataset.b && screen) {
+    const next = Math.max(5, Math.min(100, Number(screen.brightness) + Number(b.dataset.b)));
+    sendScreen({ brightness: next });
+  }
+  if (b.dataset.night && screen) {
+    sendScreen({ night: b.dataset.night === "1" });
+  }
+  if (b.dataset.step && screen) {
+    const key = b.dataset.step;
+    const next = (((Number(screen[key]) || 0) + Number(b.dataset.d)) % 1440 + 1440) % 1440;
+    sendScreen({ [key]: next });
+  }
+  if (b.dataset.nb !== undefined && screen) {
+    sendScreen({ nightBrightness: Number(b.dataset.nb) });
+  }
+  if (b.id === "sleep-now" && screen) {
+    sendScreen({ action: "sleep" });
+  }
   if (b.id === "reload") location.reload();
 });
 
+$("bright-range").addEventListener("pointerdown", () => { brightDrag = true; });
+for (const ev of ["pointerup", "pointercancel"])
+  $("bright-range").addEventListener(ev, () => { brightDrag = false; });
+$("bright-range").addEventListener("input", () => {
+  const val = Number($("bright-range").value);
+  $("bright-val").textContent = `${val}%`;
+  if (screen) screen.brightness = val;
+  if (!brightTimer) {
+    brightTimer = setTimeout(() => {
+      brightTimer = 0;
+      parent.postMessage({ screen: { brightness: Number($("bright-range").value) } }, "*");
+    }, 80);
+  }
+});
+$("bright-range").addEventListener("change", () => {
+  brightDrag = false;
+  clearTimeout(brightTimer);
+  brightTimer = 0;
+  sendScreen({ brightness: Number($("bright-range").value) });
+});
+$("sleep").addEventListener("pointerdown", e => {
+  e.preventDefault();
+  e.stopPropagation();
+  if (Date.now() - sleepAt < 800) return;
+  sendScreen({ action: "wake" });
+});
+$("sleep").addEventListener("click", e => {
+  e.preventDefault();
+  e.stopPropagation();
+});
+
 addEventListener("message", e => {
-  if (e.source !== parent || parent === window || typeof e.data?.turn !== "number") return;
-  turn = e.data.turn;
-  $("turns").hidden = false;
-  mark();
+  if (e.source !== parent || parent === window || !e.data) return;
+  if (typeof e.data.turn === "number") {
+    turn = e.data.turn;
+    $("turns").hidden = false;
+    mark();
+  }
+  if (e.data.screen && typeof e.data.screen === "object") {
+    screen = e.data.screen;
+    markScreen();
+  }
 });
 
 document.body.dataset.view = localStorage.view || "home";
