@@ -787,7 +787,7 @@ select.btn { padding-right: 22px; }
       <div class="bar">
         <div class="bar-group">
           <button class="btn on" id="gridBtn">Grid</button>
-          <button class="btn" id="liveAllBtn">Live All</button>
+          <button class="btn live-on" id="liveAllBtn">● Live All</button>
           <button class="btn" id="refreshBtn">Refresh</button>
         </div>
         <div class="bar-group" id="focusNav" style="display:none">
@@ -1073,7 +1073,7 @@ const state = {
   unreviewedOnly: false,
   evCam: "",
   evSpan: 86400,
-  liveAll: false,
+  liveAll: true,
   focusCam: null,     // camera id when in Focus Stage
   focusHd: false,
   focusMode: "live",  // "live" | "clip"
@@ -1147,6 +1147,11 @@ function setTab(tab, pushHash = true) {
   document.querySelectorAll("main.view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
   if (pushHash && location.hash !== `#${tab}`) {
     history.replaceState(null, "", `#${tab}`);
+  }
+  if (tab === "cameras") {
+    if (!state.focusCam && state.cameras.length && state.liveAll) renderGrid();
+  } else {
+    stopGridVideos();
   }
   if (tab === "house") loadHouse();
   if (tab === "weather") loadWeatherView();
@@ -1367,9 +1372,10 @@ function renderGrid() {
 
     const grad = el("div", "cam-grad");
     const top = el("div", "cam-top");
-    const badge = el("span", "badge", state.liveAll ? "" : "STILL");
-    if (state.liveAll) badge.innerHTML = `<span class="pulse"></span>LIVE`;
-    const liveBtn = el("button", "glass-btn", state.liveAll ? "Stop" : "Live");
+    const wantLive = state.liveAll && state.tab === "cameras" && !document.hidden;
+    const badge = el("span", "badge", wantLive ? "" : "STILL");
+    if (wantLive) badge.innerHTML = `<span class="pulse"></span>LIVE`;
+    const liveBtn = el("button", "glass-btn", wantLive ? "Stop" : "Live");
     liveBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       if (card.querySelector("video")) {
@@ -1394,7 +1400,7 @@ function renderGrid() {
     card.addEventListener("pointerenter", () => prefetchTimeline(c.id), { passive: true });
     card.addEventListener("click", () => openFocus(c.id));
     grid.append(card);
-    if (state.liveAll) startCardLive(card, c.id);
+    if (wantLive) startCardLive(card, c.id);
   }
 
   stillTimer = setInterval(() => {
@@ -1404,6 +1410,15 @@ function renderGrid() {
     }
   }, 8000);
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (state.focusCam || state.tab !== "cameras" || !state.cameras.length) return;
+  if (document.hidden) {
+    stopGridVideos();
+  } else if (state.liveAll) {
+    renderGrid();
+  }
+});
 
 $("liveAllBtn").addEventListener("click", () => {
   state.liveAll = !state.liveAll;
