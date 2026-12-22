@@ -191,13 +191,29 @@
     background: var(--lift); border: 1px solid var(--rule);
   }
   .tile[hidden] { display: none; }
-  .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform-origin: center center; will-change: transform; }
   .tile.big video { object-fit: contain; background: var(--ink); }
+  .tile.big.zoomed { touch-action: none; }
+  .tile.big.zoom-anim video { transition: transform .14s ease-out; }
   .tile .label {
     position: absolute; left: 1.6vmin; bottom: 1.6vmin; padding: .7vmin 1.6vmin;
     border-radius: 99px; background: rgb(237 226 207 / .85); color: var(--ink);
     font-size: 2.2vmin; font-weight: 500;
   }
+  .tile .zoom-bar {
+    display: none; position: absolute; right: 3vmin; bottom: 3vmin; z-index: 3;
+    align-items: center; gap: .6vmin; padding: .6vmin; border-radius: 99px;
+    background: rgb(237 226 207 / .82); color: var(--ink);
+  }
+  #cams.one .tile.big .zoom-bar { display: flex; }
+  .zoom-bar button {
+    min-width: 7.5vmin; height: 7.5vmin; padding: 0 1.4vmin; border-radius: 99px; border: 0;
+    background: transparent; color: var(--ink); font: inherit; font-size: 3vmin; font-weight: 500;
+    display: grid; place-items: center;
+  }
+  .zoom-bar button:active { background: var(--paper); }
+  .zoom-bar button:disabled { opacity: .35; }
+  .zoom-bar .zv { min-width: 8.5vmin; font-size: 2.3vmin; font-variant-numeric: tabular-nums; }
   .tile .pad { display: none; }
   #cams.one .tile.turns .pad { display: block; }
   .pad button {
@@ -893,6 +909,7 @@ function lost(t) {
   const v = t.querySelector("video");
   if (!v.getAttribute("src") || v.srcObject) return;
   stop(t);
+  t.resetZoom?.();
   t.hidden = true;
   t.classList.remove("big");
   $("cams").classList.remove("one");
@@ -931,6 +948,111 @@ function pad(id) {
   }
   return box;
 }
+function zoomBar(tile, v) {
+  const STEPS = [1, 1.5, 2, 3, 4, 5, 6];
+  const z = { scale: 1, x: 0, y: 0, anim: 0, moved: false };
+  const bar = el("div", "zoom-bar");
+  const out = el("button", null, "−");
+  const val = el("button", "zv", "1×");
+  const inc = el("button", null, "+");
+  out.setAttribute("aria-label", "Zoom out");
+  inc.setAttribute("aria-label", "Zoom in");
+  val.setAttribute("aria-label", "Reset zoom");
+  bar.append(out, val, inc);
+
+  const apply = (animate = false) => {
+    const s = z.scale < 1.03 ? 1 : Math.min(6, Math.max(1, z.scale));
+    z.scale = s;
+    const r = tile.getBoundingClientRect();
+    const mx = Math.max(0, (r.width * (s - 1)) / 2), my = Math.max(0, (r.height * (s - 1)) / 2);
+    z.x = s === 1 ? 0 : Math.max(-mx, Math.min(mx, z.x));
+    z.y = s === 1 ? 0 : Math.max(-my, Math.min(my, z.y));
+    clearTimeout(z.anim);
+    tile.classList.toggle("zoom-anim", animate);
+    if (animate) z.anim = setTimeout(() => tile.classList.remove("zoom-anim"), 170);
+    v.style.transform = s > 1 ? `translate3d(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px, 0) scale(${s.toFixed(3)})` : "";
+    tile.classList.toggle("zoomed", s > 1);
+    val.textContent = s === 1 ? "1×" : `${s.toFixed(1)}×`;
+    out.disabled = val.disabled = s <= 1;
+    inc.disabled = s >= 6;
+  };
+  const at = (next, clientX, clientY, animate = false) => {
+    const r = tile.getBoundingClientRect();
+    const s = next < 1.03 ? 1 : Math.min(6, Math.max(1, next));
+    if (s === 1) { z.scale = 1; z.x = 0; z.y = 0; }
+    else {
+      const cx = clientX - (r.left + r.width / 2), cy = clientY - (r.top + r.height / 2);
+      const ratio = s / z.scale;
+      z.x = cx - (cx - z.x) * ratio;
+      z.y = cy - (cy - z.y) * ratio;
+      z.scale = s;
+    }
+    apply(animate);
+  };
+  const step = dir => {
+    const r = tile.getBoundingClientRect();
+    let next = z.scale;
+    if (dir > 0) next = STEPS.find(x => x > z.scale + 0.05) ?? 6;
+    else for (let i = STEPS.length - 1; i >= 0; i--) if (STEPS[i] < z.scale - 0.05) { next = STEPS[i]; break; }
+    at(next, r.left + r.width / 2, r.top + r.height / 2, true);
+  };
+  out.addEventListener("click", e => { e.stopPropagation(); step(-1); });
+  inc.addEventListener("click", e => { e.stopPropagation(); step(1); });
+  val.addEventListener("click", e => { e.stopPropagation(); z.scale = 1; z.x = 0; z.y = 0; apply(true); });
+
+  tile.addEventListener("wheel", e => {
+    if (!tile.classList.contains("big")) return;
+    e.preventDefault();
+    const f = Math.max(0.75, Math.min(1.35, Math.exp(-e.deltaY * 0.0022)));
+    at(z.scale * f, e.clientX, e.clientY, false);
+  }, { passive: false });
+
+  let pan = null;
+  tile.addEventListener("pointerdown", e => {
+    if (!tile.classList.contains("big") || z.scale <= 1 || !e.isPrimary) return;
+    if (e.target.closest(".pad button, .zoom-bar")) return;
+    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, ox: z.x, oy: z.y };
+    z.moved = false;
+    tile.setPointerCapture(e.pointerId);
+  });
+  tile.addEventListener("pointermove", e => {
+    if (!pan || e.pointerId !== pan.id) return;
+    const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
+    if (Math.hypot(dx, dy) > 6) z.moved = true;
+    z.x = pan.ox + dx;
+    z.y = pan.oy + dy;
+    apply(false);
+  });
+  const endPan = e => { if (pan && (!e || e.pointerId === pan.id)) pan = null; };
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) tile.addEventListener(ev, endPan);
+
+  let pinch = null;
+  const pair = (a, b) => ({ dist: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY), mx: (a.clientX + b.clientX) / 2, my: (a.clientY + b.clientY) / 2 });
+  tile.addEventListener("touchstart", e => {
+    if (tile.classList.contains("big") && e.touches.length === 2) {
+      e.preventDefault();
+      pan = null;
+      z.moved = true;
+      pinch = pair(e.touches[0], e.touches[1]);
+    }
+  }, { passive: false });
+  tile.addEventListener("touchmove", e => {
+    if (pinch && e.touches.length === 2) {
+      e.preventDefault();
+      const cur = pair(e.touches[0], e.touches[1]);
+      z.x += cur.mx - pinch.mx;
+      z.y += cur.my - pinch.my;
+      at(z.scale * (cur.dist / Math.max(pinch.dist, 1)), cur.mx, cur.my, false);
+      pinch = cur;
+    }
+  }, { passive: false });
+  tile.addEventListener("touchend", e => { if (e.touches.length < 2) pinch = null; });
+
+  tile.resetZoom = () => { z.scale = 1; z.x = 0; z.y = 0; z.moved = false; apply(false); };
+  tile.zoomDragged = () => { const m = z.moved; z.moved = false; return m; };
+  apply(false);
+  return bar;
+}
 async function cameraList() {
   try {
     const list = await (await fetch("/api/v1/cameras")).json();
@@ -940,11 +1062,12 @@ async function cameraList() {
       v.muted = v.autoplay = v.playsInline = true;
       v.addEventListener("error", () => lost(t));
       v.addEventListener("ended", () => lost(t));
-      t.append(v, el("div", "label", c.name));
+      t.append(v, el("div", "label", c.name), zoomBar(t, v));
       if (c.turns) t.append(pad(c.id));
       t.addEventListener("click", e => {
-        if (e.target.closest(".pad button")) return;
+        if (e.target.closest(".pad button, .zoom-bar") || t.zoomDragged?.()) return;
         const big = !$("cams").classList.contains("one");
+        if (!big) t.resetZoom?.();
         t.classList.toggle("big", big);
         $("cams").classList.toggle("one", big);
         document.body.classList.toggle("full", big);
